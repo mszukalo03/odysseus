@@ -77,6 +77,8 @@ def test_plain_pdf_url_is_retrieval_not_browser_automation():
     assert _is_explicit_browser_automation_request(
         "Open https://example.com with the private browesr"
     )
+    assert not _is_explicit_browser_automation_request("Submit wimelire r0029")
+    assert _is_explicit_browser_automation_request("Submit the contact form on example.com")
 
 
 def test_authoritative_source_discovery_is_web_intent():
