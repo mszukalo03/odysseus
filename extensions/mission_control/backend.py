@@ -36,12 +36,12 @@ def _config():
 
 
 def _guard(request: Request, mutating: bool = False) -> None:
+    require_admin(request)
     if getattr(request.state, "api_token", False):
-        scopes = set(getattr(request.state, "api_token_scopes", []) or [])
+        raw = getattr(request.state, "api_token_scopes", []) or []
+        scopes = {s.strip() for s in (raw.split(",") if isinstance(raw, str) else raw) if s and s.strip()}
         if not scopes.intersection(SCOPES):
             raise HTTPException(403, "API token missing required scope: mission-control:use")
-    else:
-        require_admin(request)
     if mutating:
         reject_cross_site(request)
 
@@ -65,6 +65,8 @@ def setup() -> APIRouter:
     @router.api_route("/api/v1/{path:path}", methods=["GET", "POST"])
     async def proxy(path: str, request: Request):
         _guard(request, mutating=request.method != "GET")
+        if ".." in path.split("/"):
+            raise HTTPException(400, "invalid path")
         base, key = _config()
         url = f"{base}/api/v1/{path}"
         headers = {k: v for k, v in request.headers.items() if k.lower() in FORWARD_HEADERS}

@@ -73,10 +73,25 @@ def test_non_admin_and_unscoped_tokens_are_refused(client):
     c, _, state = client
     state["admin"] = False
     assert c.get("/api/mission-control/api/v1/tasks").status_code == 403
-    state.update(token=True, scopes=["ithaca:read"])
+    # Non-admin with a scoped API token must STILL be refused (prevents escalating to the server-side admin key)
+    state.update(token=True, scopes=["mission-control:use"])
+    assert c.get("/api/mission-control/api/v1/tasks").status_code == 403
+    # Admin with unscoped token is refused; admin with scoped token (list or comma-string) succeeds
+    state.update(admin=True, token=True, scopes=["ithaca:read"])
     assert c.get("/api/mission-control/api/v1/tasks").status_code == 403
     state["scopes"] = ["mission-control:use"]
     assert c.get("/api/mission-control/api/v1/tasks").status_code == 200
+    state["scopes"] = "chat,mission-control:use"
+    assert c.get("/api/mission-control/api/v1/tasks").status_code == 200
+
+
+def test_disabled_by_default_and_scope_registered_when_enabled(monkeypatch):
+    from src import extension_host
+    ext = next(e for e in extension_host.discover() if e.id == "mission_control")
+    assert ext.manifest.get("enabled_by_default") is False
+    monkeypatch.setenv("ODYSSEUS_EXTENSIONS_ENABLED", "mission_control")
+    from routes.api_token_routes import _allowed_scopes
+    assert "mission-control:use" in _allowed_scopes()
 
 
 def test_stream_and_ui_module(client):
