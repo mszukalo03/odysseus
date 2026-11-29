@@ -3708,6 +3708,12 @@ def setup_chat_routes(
                 _explicit_browser_intent or _external_discovery_intent
             ) else set())),
         )
+        # Fork: the persona's allowlisted MCP servers are offered every turn
+        # (turn contract above), so admit them too; otherwise every call that
+        # isn't covered by an exact approval is denied by request authority.
+        # Never for tool loopback, which gets no fresh grants.
+        if _preset_mcp_tool_names and not is_internal_tool_request(request):
+            _request_authority = _request_authority.grant_mcp_tools(_preset_mcp_tool_names)
         if exact_tool_approval is not None:
             from src.agent_runtime.authority import RequestAuthority
             _request_authority = (
