@@ -316,7 +316,7 @@ def _is_explicit_browser_automation_request(text: str) -> bool:
     return bool(re.search(
         r"\b(brow(?:ser|esr|sr)|browse|visit|go\s+to|navigate\s+to|"
         r"open\s+(?:the\s+)?(?:site|page|url|link)|click|fill(?:\s+out)?|"
-        r"submit|send\s+(?:the\s+)?form|contact\s+form|form\s+submission)\b",
+        r"(?:submit|send)\s+(?:the\s+|a\s+)?form|contact\s+form|form\s+submission)\b",
         str(text or ""),
         re.IGNORECASE,
     ))
