@@ -29,6 +29,11 @@ function _wireNav(nav) {
   // `_railToolMap` in app.js), so attaching here too would double-toggle.
   const sidebarBtn = document.getElementById(`tool-${nav.id}-btn`);
   sidebarBtn?.addEventListener('click', () => Workspace.toggle(nav.id));
+  // Buttons of opt-in extensions ship hidden (`data-ext-nav`) so a disabled
+  // extension leaves no dead click behind; reveal them once it's enabled.
+  for (const el of [sidebarBtn, document.getElementById(`rail-${nav.id}`)]) {
+    if (el && el.hasAttribute('data-ext-nav')) el.style.display = '';
+  }
 }
 
 async function _appendSettingsCard(card) {
