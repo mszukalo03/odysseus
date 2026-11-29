@@ -242,7 +242,15 @@ class RequestAuthority:
         extra = tuple(OperationGrant(canonical_tool(n)) for n in sorted(set(names or ()))
                       if isinstance(n, str) and n.startswith("mcp__") and n.count("__") >= 2
                       and canonical_tool(n) not in have)
-        return replace(self, grants=self.grants + extra) if extra else self
+        if not extra:
+            return self
+        # Seal the granted tools' MCP backends too: backend_resources was fixed
+        # when this authority was built, and an admitted tool whose server is
+        # missing there is refused with "outside sealed request scope".
+        from src.agent_runtime.remote_resources import seal_backends
+        backends = tuple(dict.fromkeys(
+            tuple(self.backend_resources or ()) + seal_backends((g.tool for g in extra), owner=self.owner)))
+        return replace(self, grants=self.grants + extra, backend_resources=backends)
 
     def intersect(self, child):
         if not isinstance(child, RequestAuthority):
