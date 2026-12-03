@@ -1,5 +1,7 @@
 """Mission Control extension: the proxy adds the agent-loopd key server-side, is admin/scope gated,
 relays SSE, and serves the UI module from agent-loopd."""
+import hashlib
+
 import httpx
 import pytest
 from fastapi import FastAPI, Request
@@ -28,7 +30,13 @@ def client(monkeypatch):
     seen = []
     transport = httpx.MockTransport(upstream_handler(seen))
     real = httpx.AsyncClient
-    monkeypatch.setattr(backend.httpx, "AsyncClient", lambda *a, **kw: real(*a, transport=transport, **{k: v for k, v in kw.items() if k != "transport"}))
+    made = []
+
+    def make_client(*a, **kw):
+        made.append(1)
+        return real(*a, transport=transport, **{k: v for k, v in kw.items() if k != "transport"})
+    monkeypatch.setattr(backend.httpx, "AsyncClient", make_client)
+    monkeypatch.setattr(backend, "_client", None)          # one shared client per test
     monkeypatch.setenv("AGENT_LOOP_URL", "http://loopd:8095/")
     monkeypatch.setenv("AGENT_LOOP_API_KEY", "k-123")
     state = {"admin": True, "token": False, "scopes": []}
@@ -43,6 +51,7 @@ def client(monkeypatch):
         return await call_next(request)
 
     app.include_router(backend.setup())
+    state["clients_made"] = made
     return TestClient(app), seen, state
 
 
@@ -94,12 +103,63 @@ def test_disabled_by_default_and_scope_registered_when_enabled(monkeypatch):
     assert "mission-control:use" in _allowed_scopes()
 
 
-def test_stream_and_ui_module(client):
+def test_stream_is_relayed(client):
     c, _, _ = client
     r = c.get("/api/mission-control/api/v1/tasks/3/stream")
     assert r.status_code == 200 and "event: state" in r.text
+
+
+def test_ui_module_is_the_vendored_copy_not_what_agent_loopd_serves(client):
+    c, seen, _ = client
     ui = c.get("/api/mission-control/ui/mc.js")
     assert ui.status_code == 200 and ui.headers["content-type"].startswith("text/javascript")
+    assert ui.content == backend.UI_FILE.read_bytes()
+    assert ui.headers["x-ui-sha256"] == hashlib.sha256(ui.content).hexdigest()
+    assert b"export function mount" in ui.content
+    assert not [r for r in seen if r.url.path == "/ui/mc.js"]          # agent-loopd was never asked for the script
+
+
+def test_ui_module_fails_closed_when_not_vendored(client, monkeypatch, tmp_path):
+    c, _, _ = client
+    monkeypatch.setattr(backend, "UI_FILE", tmp_path / "missing.js")
+    r = c.get("/api/mission-control/ui/mc.js")
+    assert r.status_code == 503 and "vendor" in r.json()["detail"]
+
+
+def test_ui_module_still_needs_admin(client):
+    c, _, state = client
+    state["admin"] = False
+    assert c.get("/api/mission-control/ui/mc.js").status_code == 403
+
+
+def test_one_shared_client_for_all_calls(client):
+    c, _, state = client
+    for _ in range(3):
+        assert c.get("/api/mission-control/api/v1/tasks").status_code == 200
+    c.get("/api/mission-control/api/v1/tasks/3/stream")
+    assert len(state["clients_made"]) == 1
+
+
+def test_a_silent_stream_gets_a_read_timeout_and_an_error_event(monkeypatch):
+    class Hang(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"event: state\ndata: {}\n\n"
+            raise httpx.ReadTimeout("no ping")
+
+    def handle(req):
+        return httpx.Response(200, stream=Hang(), headers={"content-type": "text/event-stream"})
+    transport = httpx.MockTransport(handle)
+    real = httpx.AsyncClient
+    monkeypatch.setattr(backend.httpx, "AsyncClient", lambda *a, **kw: real(*a, transport=transport, **kw))
+    monkeypatch.setattr(backend, "_client", None)
+    monkeypatch.setattr(backend, "require_admin", lambda request: None)
+    monkeypatch.setenv("AGENT_LOOP_URL", "http://loopd:8095")
+    monkeypatch.setenv("AGENT_LOOP_API_KEY", "k-123")
+    app = FastAPI()
+    app.include_router(backend.setup())
+    r = TestClient(app).get("/api/mission-control/api/v1/tasks/3/stream")
+    assert "event: state" in r.text and "event: error" in r.text
+    assert backend.SSE_READ_TIMEOUT > 15          # longer than agent-loopd's ping interval
 
 
 def test_unconfigured_is_a_clear_503(client, monkeypatch):
