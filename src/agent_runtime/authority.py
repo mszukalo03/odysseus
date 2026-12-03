@@ -229,6 +229,29 @@ class RequestAuthority:
             block_all=self.block_all or policy.block_all_tool_calls,
             disable_mcp=self.disable_mcp or policy.disable_mcp)
 
+    def grant_mcp_tools(self, names):
+        """Fork: admit the external MCP tools a persona preset allowlists.
+
+        The preset's server list is an operator declaration (admin-configured,
+        never model or tool content), the same source that offers these tools
+        in the turn contract. Only ``mcp__<server>__<tool>`` names qualify;
+        denials, ``disable_mcp`` and ``block_all`` still win in ``permits``, and
+        the exact-approval gate still applies to each call.
+        """
+        have = {g.tool for g in self.grants}
+        extra = tuple(OperationGrant(canonical_tool(n)) for n in sorted(set(names or ()))
+                      if isinstance(n, str) and n.startswith("mcp__") and n.count("__") >= 2
+                      and canonical_tool(n) not in have)
+        if not extra:
+            return self
+        # Seal the granted tools' MCP backends too: backend_resources was fixed
+        # when this authority was built, and an admitted tool whose server is
+        # missing there is refused with "outside sealed request scope".
+        from src.agent_runtime.remote_resources import seal_backends
+        backends = tuple(dict.fromkeys(
+            tuple(self.backend_resources or ()) + seal_backends((g.tool for g in extra), owner=self.owner)))
+        return replace(self, grants=self.grants + extra, backend_resources=backends)
+
     def intersect(self, child):
         if not isinstance(child, RequestAuthority):
             raise TypeError("Child authority must be server-owned RequestAuthority")
