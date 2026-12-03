@@ -295,7 +295,10 @@ class McpManager:
             registered = False
 
             try:
-                transport = await stack.enter_async_context(sse_client(url))
+                # Fork: a ?token= credential goes in a header, never the request line.
+                from src.secret_redaction import split_url_token
+                url, headers = split_url_token(url)
+                transport = await stack.enter_async_context(sse_client(url, **({"headers": headers} if headers else {})))
                 read_stream, write_stream = transport
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
 
@@ -382,10 +385,15 @@ class McpManager:
                     "auth_url": auth_url,
                 }
 
-            provider = build_provider(server_id, url, on_redirect=_on_redirect)
+            # Fork: a ?token= credential goes in a header, never the request
+            # line (httpx logs that). A static key means no OAuth flow.
+            from src.secret_redaction import split_url_token
+            url, headers = split_url_token(url)
+            provider = None if headers else build_provider(server_id, url, on_redirect=_on_redirect)
             stack = AsyncExitStack()
             try:
-                transport = await stack.enter_async_context(streamablehttp_client(url, auth=provider))
+                transport = await stack.enter_async_context(
+                    streamablehttp_client(url, auth=provider, **({"headers": headers} if headers else {})))
                 read_stream, write_stream, _get_session_id = transport
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
                 await session.initialize()

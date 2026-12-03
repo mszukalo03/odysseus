@@ -1,0 +1,19 @@
+{
+  "id": "mission_control",
+  "name": "Mission Control",
+  "version": "0.1.0",
+  "description": "Watch, steer and submit agent-loopd tasks (agent-loop task engine) from Odysseus",
+  "enabled_by_default": false,
+  "backend": { "module": "extensions.mission_control.backend", "setup": "setup" },
+  "scopes": ["mission-control:use"],
+  "nav": {
+    "id": "mission-control",
+    "label": "Mission Control",
+    "route": "/mission-control",
+    "section": "tools",
+    "order": 25,
+    "surface": "both",
+    "admin_only": true
+  },
+  "frontend": { "entry": "static/index.js" }
+}

@@ -223,3 +223,22 @@ def test_mcp_prompt_description_skips_excluded_tools():
 def test_chat_mode_note_constant_mentions_agent_mode():
     from routes.chat_helpers import _CHAT_MODE_PROJECT_NOTE
     assert "Chat mode" in _CHAT_MODE_PROJECT_NOTE and "Agent mode" in _CHAT_MODE_PROJECT_NOTE
+
+
+def test_turn_contract_keeps_preset_mcp_tools_in_always_available_tools():
+    from src.turn_contract import ToolPolicy, resolve_turn_contract
+
+    schemas = [
+        {"function": {"name": "read_file"}},
+        {"function": {"name": "mcp__f4cfa45a__agent_status"}},
+        {"function": {"name": "mcp__f4cfa45a__submit_task"}},
+    ]
+    contract = resolve_turn_contract(
+        capabilities=(),
+        schemas=schemas,
+        policy=ToolPolicy(),
+        always_available_tools=("read_file", "mcp__f4cfa45a__agent_status", "mcp__f4cfa45a__submit_task"),
+        message="check agent_loop status",
+    )
+    assert "mcp__f4cfa45a__agent_status" in contract.offered
+    assert "mcp__f4cfa45a__submit_task" in contract.offered

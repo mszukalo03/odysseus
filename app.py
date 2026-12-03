@@ -101,8 +101,12 @@ _formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(messa
 for _h in list(_root_logger.handlers):
     _root_logger.removeHandler(_h)
 
+from src.secret_redaction import RedactSecretsFilter
+_redact_filter = RedactSecretsFilter()
+
 _console_h = logging.StreamHandler()
 _console_h.setFormatter(_formatter)
+_console_h.addFilter(_redact_filter)
 _root_logger.addHandler(_console_h)
 
 try:
@@ -117,6 +121,7 @@ try:
         _log_file, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
     )
     _file_h.setFormatter(_formatter)
+    _file_h.addFilter(_redact_filter)
     _root_logger.addHandler(_file_h)
 except Exception as e:
     _root_logger.warning(f"Failed to initialize file logging handler (falling back to console-only): {e}")

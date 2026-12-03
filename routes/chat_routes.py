@@ -316,7 +316,7 @@ def _is_explicit_browser_automation_request(text: str) -> bool:
     return bool(re.search(
         r"\b(brow(?:ser|esr|sr)|browse|visit|go\s+to|navigate\s+to|"
         r"open\s+(?:the\s+)?(?:site|page|url|link)|click|fill(?:\s+out)?|"
-        r"submit|send\s+(?:the\s+)?form|contact\s+form|form\s+submission)\b",
+        r"(?:submit|send)\s+(?:the\s+|a\s+)?form|contact\s+form|form\s+submission)\b",
         str(text or ""),
         re.IGNORECASE,
     ))
@@ -3428,11 +3428,13 @@ def setup_chat_routes(
         if _use_turn_contract and _turn_capabilities and "search_browser" not in _turn_capabilities:
             _explicit_web_intent = False
         disabled_tools = set()
+        _preset_mcp_tool_names = set()
         if _preset_mcp_servers:
             from src.tool_execution import get_mcp_manager as _get_mcp_manager
             _persona_mcp = _get_mcp_manager()
             if _persona_mcp:
                 disabled_tools.update(_persona_mcp.tool_names_outside(_preset_mcp_servers))
+                _preset_mcp_tool_names = _persona_mcp.tool_names_inside(_preset_mcp_servers)
         # Minting is admin-only, so every owner-keyed check below answers
         # "admin" for a token. Cap it at the non-admin policy instead.
         # stream_agent_loop repeats this from delegated_credential.
@@ -3706,6 +3708,12 @@ def setup_chat_routes(
                 _explicit_browser_intent or _external_discovery_intent
             ) else set())),
         )
+        # Fork: the persona's allowlisted MCP servers are offered every turn
+        # (turn contract above), so admit them too; otherwise every call that
+        # isn't covered by an exact approval is denied by request authority.
+        # Never for tool loopback, which gets no fresh grants.
+        if _preset_mcp_tool_names and not is_internal_tool_request(request):
+            _request_authority = _request_authority.grant_mcp_tools(_preset_mcp_tool_names)
         if exact_tool_approval is not None:
             from src.agent_runtime.authority import RequestAuthority
             _request_authority = (
@@ -3849,6 +3857,10 @@ def setup_chat_routes(
                     # prompt still gates the write. apply_patch stays out.
                     + (tuple(sorted(workspace_edit_tools(message)))
                        if workspace and _workspace_instructions else ())
+                    # Keep the persona's allowlisted external MCP tools offered
+                    # in the turn contract (still subject to policy/disable_mcp).
+                    + (tuple(sorted(_preset_mcp_tool_names))
+                       if _preset_mcp_tool_names else ())
                 ),
                 warm_tools=_warm_tools,
                 message=message, history=getattr(sess, "history", []) or [],
