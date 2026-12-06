@@ -184,8 +184,10 @@ def setup_codex_routes(
     email_draft_endpoint = _find_endpoint(email_router, "POST", "/api/email/draft")
     memory_list_endpoint = _find_endpoint(memory_router, "GET", "/api/memory")
     memory_add_endpoint = _find_endpoint(memory_router, "POST", "/api/memory/add")
+    calendar_list_calendars = _find_endpoint(calendar_router, "GET", "/api/calendar/calendars")
     calendar_list_events = _find_endpoint(calendar_router, "GET", "/api/calendar/events")
     calendar_create_event = _find_endpoint(calendar_router, "POST", "/api/calendar/events")
+    calendar_update_event = _find_endpoint(calendar_router, "PUT", "/api/calendar/events/{uid}")
     documents_library_endpoint = _find_endpoint(document_router, "GET", "/api/documents/library")
     documents_get_endpoint = _find_endpoint(document_router, "GET", "/api/document/{doc_id}")
     documents_create_endpoint = _find_endpoint(document_router, "POST", "/api/document")
@@ -231,7 +233,7 @@ def setup_codex_routes(
                 "calendar": {
                     "read": scoped(CALENDAR_READ_SCOPES),
                     "write": scoped(CALENDAR_WRITE_SCOPES),
-                    "actions": ["list_events", "create_event", "delete_event"],
+                    "actions": ["list_calendars", "list_events", "create_event", "update_event", "delete_event"],
                     "available": calendar_list_events is not None,
                 },
                 "documents": {
@@ -510,6 +512,13 @@ def setup_codex_routes(
 
     # ── Calendar ──────────────────────────────────────────────────────────
 
+    @router.get("/calendar/calendars")
+    async def codex_calendar_calendars(request: Request):
+        owner = _scope_owner(request, CALENDAR_READ_SCOPES)
+        if calendar_list_calendars is None:
+            raise HTTPException(503, "Calendar integration is not available")
+        return await _as_owner(request, owner, calendar_list_calendars, request)
+
     @router.get("/calendar/events")
     async def codex_calendar_list(request: Request, start: str, end: str, calendar: str = ""):
         owner = _scope_owner(request, CALENDAR_READ_SCOPES)
@@ -529,6 +538,19 @@ def setup_codex_routes(
         except Exception as exc:
             raise HTTPException(400, f"Invalid event payload: {exc}")
         return await _as_owner(request, owner, calendar_create_event, request, data)
+
+    @router.put("/calendar/events/{uid}")
+    async def codex_calendar_update(request: Request, uid: str, body: dict[str, Any] = Body(default_factory=dict)):
+        owner = _scope_owner(request, CALENDAR_WRITE_SCOPES)
+        if calendar_update_event is None:
+            raise HTTPException(503, "Calendar update not available")
+        from routes.calendar_routes import EventUpdate
+
+        try:
+            data = EventUpdate(**body)
+        except Exception as exc:
+            raise HTTPException(400, f"Invalid event payload: {exc}")
+        return await _as_owner(request, owner, calendar_update_event, request, uid, data)
 
     # ── Documents ─────────────────────────────────────────────────────────
 
@@ -633,11 +655,11 @@ def setup_codex_routes(
         return await _as_owner(request, owner, memory_delete_endpoint, request, memory_id)
 
     @router.delete("/calendar/events/{uid}")
-    async def codex_calendar_delete(request: Request, uid: str):
+    async def codex_calendar_delete(request: Request, uid: str, scope: str = "series"):
         owner = _scope_owner(request, CALENDAR_WRITE_SCOPES)
         if calendar_delete_event is None:
             raise HTTPException(503, "Calendar delete not available")
-        return await _as_owner(request, owner, calendar_delete_event, request, uid)
+        return await _as_owner(request, owner, calendar_delete_event, request, uid, scope=scope)
 
     @router.delete("/documents/{doc_id}")
     async def codex_documents_delete(request: Request, doc_id: str):
