@@ -39,7 +39,7 @@ import calendarModule from './js/calendar.js?v=20260914emailsource11';
 import notesModule from './js/notes.js?v=20260911notesselectioncancel1';
 import extensionHost from './js/extensionHost.js';
 import documentWorkspace from './js/documentWorkspace.js';
-import adminModule from './js/admin.js?v=20260929csssplit';
+import adminModule from './js/admin.js?v=20261028notesfixes';
 import settingsModule from './js/settings.js?v=20260912writingstyle3';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
