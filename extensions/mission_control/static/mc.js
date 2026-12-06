@@ -17,7 +17,7 @@ const STATE_CLS = {
   done: "ok", pr: "ok", escalated: "needs", failed: "bad", cancelled: "off",
 };
 const STATE_WORD = { pr: "PR opened", escalated: "needs you" };
-const KINDS = ["code-pr", "research", "brief", "orchestrate"];
+const KINDS = ["code-pr", "research", "brief", "homelab", "podcast", "orchestrate"];
 
 const CSS = `
 .mc { --bg:#172133; --panel:#1e293b; --panel2:#243146; --line:#334155; --line2:#2a3649;
@@ -78,6 +78,16 @@ const CSS = `
 .mc-task .gl { color:var(--muted); font-size:.8rem; overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 .mc-task .rt { color:var(--faint); font-size:.75rem; white-space:nowrap; }
 .mc-task.child { padding-left:1.6rem; }
+.mc-irow { display:flex; align-items:stretch; border-bottom:1px solid var(--line2); }
+.mc-irow:last-of-type { border-bottom:none; }
+.mc-irow .mc-imain { flex:1; min-width:0; } .mc-irow .mc-task { border-bottom:none; }
+.mc-irow .mc-sel { display:flex; align-items:center; padding:0 0 0 .65rem; }
+.mc-irow .mc-iact { display:flex; gap:.35rem; align-items:center; padding:.3rem .65rem .3rem 0; flex-wrap:wrap; justify-content:flex-end; }
+.mc-irow .mc-iact input { width:11rem; max-width:40vw; }
+.mc-seg { display:inline-flex; margin-left:auto; text-transform:none; letter-spacing:0; } .mc-seg button { border-radius:0; } .mc-seg button:first-child { border-radius:6px 0 0 6px; } .mc-seg button:last-child { border-radius:0 6px 6px 0; }
+.mc-seg button.on, .mc-bar button.on { color:var(--accent); border-color:var(--accent); }
+.mc-bar button b { color:var(--head); }
+@media (max-width:640px) { .mc-irow { flex-wrap:wrap; } .mc-irow .mc-iact { width:100%; justify-content:flex-start; padding-left:.65rem; } }
 .mc-bar { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; padding:.45rem .65rem; border-bottom:1px solid var(--line2); }
 .mc-bar input[type=search] { flex:1 1 180px; }
 .mc table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
@@ -99,6 +109,21 @@ const CSS = `
 .mc-ev .t { color:var(--faint); white-space:nowrap; }
 .mc-ev .n { word-break:break-word; }
 .mc-acts { display:flex; flex-wrap:wrap; gap:.35rem; align-items:center; }
+.mc-modal-bg { position:fixed; inset:0; background:rgba(2,6,23,.72); z-index:40; display:flex; align-items:center; justify-content:center; padding:1rem; }
+.mc-modal { background:var(--panel); border:1px solid var(--line); border-radius:10px; width:min(760px, 100%); max-height:90vh; overflow:auto; box-shadow:0 20px 50px rgba(0,0,0,.55); }
+.mc-modal > header { display:flex; align-items:center; gap:.5rem; padding:.6rem .85rem; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--panel); z-index:2; }
+.mc-modal > header h2 { margin:0; font-size:.95rem; color:var(--head); flex:1; }
+.mc-src-list { max-height:170px; overflow:auto; border:1px solid var(--line); border-radius:6px; background:var(--code); padding:.3rem .45rem; display:flex; flex-direction:column; gap:.2rem; }
+.mc-src-item { display:flex; gap:.45rem; align-items:center; font-size:.8rem; cursor:pointer; padding:.12rem .2rem; border-radius:4px; }
+.mc-src-item:hover { background:var(--panel2); }
+.mc-player { position:sticky; bottom:0; z-index:20; background:var(--panel); border-top:1px solid var(--line); padding:.55rem .85rem; display:flex; flex-wrap:wrap; gap:.5rem .8rem; align-items:center; box-shadow:0 -8px 24px rgba(0,0,0,.35); }
+.mc-player audio { flex:1 1 260px; height:34px; }
+.mc-speed { display:inline-flex; gap:.2rem; align-items:center; flex-wrap:wrap; }
+.mc-speed button.on { border-color:var(--accent); color:var(--accent); background:rgba(96,165,250,.14); }
+.mc-chap { display:flex; gap:.5rem; align-items:baseline; padding:.3rem .5rem; border-bottom:1px solid var(--line2); cursor:pointer; }
+.mc-chap:hover { background:var(--panel2); }
+.mc-turn { padding:.35rem .55rem; border-bottom:1px solid var(--line2); cursor:pointer; font-size:.82rem; }
+.mc-turn:hover { background:var(--panel2); }
 .mc-sec { margin:.8rem 0 .3rem; font-size:.7rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); font-weight:600; }
 .mc-form { display:grid; grid-template-columns:8rem 1fr; gap:.45rem .6rem; align-items:center; max-width:640px; }
 .mc-form .full { grid-column:1 / -1; }
@@ -160,10 +185,27 @@ const clock = ts => ts ? new Date(ts * 1000).toLocaleString("en-CA", { timeZone:
 const stateChip = st => `<span class="mc-st ${STATE_CLS[st] || "q"}">${esc(STATE_WORD[st] || st)}</span>`;
 
 /** A short label for a task: "wimelire r0024", "research", "brief". */
+export function formatClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  const pad = n => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`;
+}
+export function clampSpeed(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 1;
+  return Math.round(Math.max(0.5, Math.min(3.5, n)) * 100) / 100;
+}
+export function podcastAudioUrl(apiBase, taskId, key = "") {
+  const base = `${apiBase || ""}/api/v1/podcasts/${encodeURIComponent(taskId)}/audio`;
+  return key ? `${base}?api_key=${encodeURIComponent(key)}` : base;
+}
+
 export function taskLabel(t) {
   const inp = t.input || {};
+  if (t.kind === "podcast") return `podcast: ${inp.title || `#${t.id}`}`;
   const repo = t.repo || inp.repo, todo = t.todo_id || inp.todo_id;
-  let s = repo ? `${repo}${todo ? " " + todo : ""}` : t.kind;
+  let s = repo ? `${repo}${todo ? " " + todo : ""}` : t.kind === "homelab" ? `homelab ${inp.job || "triage"}${inp.agent ? " · " + inp.agent : ""}` : t.kind;
   if (inp.sub_total) s += ` · part ${(inp.sub_index ?? 0) + 1}/${inp.sub_total}`;
   return s;
 }
@@ -209,6 +251,26 @@ export function stageInfo(task, events) {
   }
   return { stages, tokensIn, tokensOut };
 }
+/** A task the inbox dismissed (cancelled with a "dismissed by ..." note): the "Dismissed" view lists these. */
+export function isDismissed(t) {
+  return t.state === "cancelled" && String(t.note || "").startsWith("dismissed by ");
+}
+/** Ids of failed/escalated top-level tasks last touched more than `days` days before `now` (seconds). */
+export function staleIds(tasks, days, now) {
+  const cutoff = now - days * 86400;
+  return tasks.filter(t => t.parent_id == null && ["failed", "escalated"].includes(t.state) && t.updated < cutoff).map(t => t.id);
+}
+/** The confirm text for a hard delete: what goes and, just as important, what stays. */
+export function deleteWarning(label, plan) {
+  const ids = plan?.task_ids || [];
+  const more = ids.length > 1 ? ` and its ${ids.length - 1} part${ids.length > 2 ? "s" : ""}` : "";
+  return `Permanently delete ${label}${more}?\n\n`
+    + `Removed: the task${more ? "s" : ""}, events, stage/time/token records, results, questions and answers, the stored order`
+    + (plan?.run_folder ? `, and the run folder ${plan.run_folder}` : "")
+    + `.\n`
+    + (plan?.run_folder_kept ? `Run folder kept: ${plan.run_folder_kept}.\n` : "")
+    + `Not touched: the git branch, the open PR and anything on GitHub.\n\nThis cannot be undone. (Dismiss only hides it.)`;
+}
 /** Which actions make sense in this state. */
 export function allowedActions(t) {
   if (TERMINAL.includes(t.state)) return [];
@@ -231,6 +293,29 @@ export function answerFrom(fields) {
 /** A review's gating score: its code_score. */
 export function codeScore(r) {
   return Number((r && r.code_score) ?? 0);
+}
+const AU_STATE = { ok: ["ok", "ok"], warn: ["p", "warning"], bad: ["bad", "failing"], unknown: ["q", "no data"] };
+const auChip = st => { const [c, w] = AU_STATE[st] || AU_STATE.unknown; return `<span class="mc-st ${c}">${w}</span>`; };
+const auDot = st => `<span class="mc-dot ${{ ok: "ok", warn: "warn", bad: "bad" }[st] || ""}"></span>`;
+/** Board items matching Mission Control's Automations filter {q, state: "" | needs | bad | warn | ok | quiet, host}. */
+export function boardFilter(items, f = {}) {
+  const q = (f.q || "").trim().toLowerCase();
+  return (items || []).filter(i => {
+    if (f.host && i.host !== f.host) return false;
+    if (f.state === "needs" && !i.needs_you) return false;
+    if (f.state === "quiet" && !["acked", "snoozed"].includes(i.attention)) return false;
+    if (["bad", "warn", "ok"].includes(f.state) && i.state !== f.state) return false;
+    return !q || [i.name, i.id, i.host, i.group, i.what, i.schedule_text, ...(i.reasons || []).map(r => r.text), i.annotation?.note].join(" ").toLowerCase().includes(q);
+  });
+}
+/** Board items that need Michael (failing and not acknowledged or snoozed, or flagged), worst first. */
+export function boardNeeds(board) {
+  return (board?.items || []).filter(i => i.needs_you);
+}
+/** The first reason worth showing for a row: a problem before a warning before "no data". */
+export function topReason(i) {
+  const rs = i.reasons || [];
+  return rs.find(r => r.level === "needs" || r.level === "bad") || rs.find(r => r.level === "warn") || rs.find(r => r.level === "unknown") || null;
 }
 /** The alerts an ntfy push carries in its link (`#alert?a=<base64url JSON>`, omega_notify.encode_alerts); null if `raw` isn't one. */
 export function decodeAlerts(raw) {
@@ -269,8 +354,12 @@ export function mount(root, opts = {}) {
   const proxied = opts.auth === "proxy";
   const cfg = { apiBase: (opts.apiBase ?? store.get("apiBase", "")).replace(/\/$/, ""), key: proxied ? "" : store.get("key", "") };
   const routed = opts.useHash !== false;   // Odysseus owns the URL path; we keep our own view in the hash
-  let view = { tab: "overview", task: null, review: null, filter: store.get("filter", { q: "", state: "", kind: "" }) };
-  let data = { tasks: [], workers: null, repos: {}, questions: [], me: null, error: null, loadedAt: 0 };
+  let view = { tab: "overview", autoId: null, auFilter: store.get("auFilter", { q: "", state: "", host: "" }), task: null, review: null, podcastId: null, podModal: false, podSrcQ: "", dismissed: false, sel: new Set(), notes: {}, staleDays: 1, filter: store.get("filter", { q: "", state: "", kind: "" }) };
+  let data = { board: null, boardError: null, tasks: [], workers: null, repos: {}, questions: [], podcasts: [], podSources: [], me: null, error: null, loadedAt: 0 };
+  let podUploads = [];   // [{upload_id, filename, bytes}] staged inside the New Podcast modal
+  let podSelectedSources = new Set();
+  let podDetail = null;
+  let player = { episode: null, speed: clampSpeed(store.get("podSpeed", 1.25)), lastSaved: 0 };
   let detail = null, stream = null, timer = null, active = false;
   let rv = null;   // review document for view.review
   let alertCtx = null;   // {payload, explanations, error} for the page an ntfy push opens (#alert?a=...)
@@ -280,6 +369,10 @@ export function mount(root, opts = {}) {
   }
   const el = document.createElement("div");
   el.className = "mc";
+  const viewHost = document.createElement("div");
+  const playerHost = document.createElement("div");
+  playerHost.className = "mc-player-host";
+  el.append(viewHost, playerHost);
   root.append(el);
   if (opts.theme === "light") el.classList.add("mc-light"); else if (opts.theme === "dark") el.classList.add("mc-dark");
 
@@ -298,11 +391,26 @@ export function mount(root, opts = {}) {
       const [tasks, workers] = await Promise.all([api("/api/v1/tasks?limit=200"), api("/api/v1/workers")]);
       data.tasks = tasks.tasks; data.workers = workers; data.error = null; data.loadedAt = Date.now() / 1000;
       data.questions = (await api("/api/v1/questions").catch(() => ({ questions: [] }))).questions || [];
+      data.podcasts = (await api("/api/v1/podcasts?limit=50").catch(() => ({ episodes: [] }))).episodes || [];
+      await loadBoard();
       if (!Object.keys(data.repos).length) api("/api/v1/repos").then(r => { data.repos = r.repos; if (view.tab === "submit") render(); }).catch(() => {});
     } catch (e) { data.error = e; }
     // don't wipe a form you're typing in (submit, settings); the next refresh catches up
     const f = document.activeElement;
     if (!(f && el.contains(f) && f.closest("form"))) render();
+  }
+
+  async function loadBoard(fresh) {
+    try { data.board = await api("/api/v1/automations" + (fresh ? "?fresh=true" : "")); data.boardError = null; }
+    catch (e) { data.boardError = e; }
+  }
+  async function annotate(id, body, okText) {
+    try {
+      await api(`/api/v1/automations/${encodeURIComponent(id)}/annotate`, { method: "POST", body: JSON.stringify(body) });
+      if (okText) toast(okText);
+    } catch (e) { toast(`${id}: ${e.message}`); }
+    await loadBoard(true);
+    render();
   }
 
   // ---------------------------------------------------------------- live log for an open task (SSE over fetch: EventSource can't send the key)
@@ -341,9 +449,9 @@ export function mount(root, opts = {}) {
   }
 
   // ---------------------------------------------------------------- navigation
-  function go(tab, task, review) {
-    view.tab = tab; view.task = task ?? null; view.review = review ?? null; alertCtx = null;
-    const hash = review != null ? `review/${review}` : task != null ? `task/${task}` : tab;
+  function go(tab, task, review, auto) {
+    view.tab = tab; view.task = task ?? null; view.review = review ?? null; view.autoId = auto ?? null; alertCtx = null;
+    const hash = review != null ? `review/${review}` : task != null ? `task/${task}` : auto != null ? `automation/${auto}` : tab;
     if (routed) { try { history.replaceState(null, "", "#" + hash); } catch { /* sandboxed */ } }
     if (task == null) { closeStream(); detail = null; }
     if (review == null) rv = null;
@@ -355,16 +463,20 @@ export function mount(root, opts = {}) {
   function fromHash() {
     const h = location.hash.slice(1);
     const m = /^task\/(\d+)/.exec(h), r = /^review\/(\d+)/.exec(h), a = /^ask\/(\d+)/.exec(h);
+    const p = /^podcasts\/(\d+)/.exec(h);
     const al = /^alert\?a=(.+)$/.exec(h);
+    const au = /^automation\/([\w.-]+)/.exec(h);
     if (al) showAlert(al[1]);
+    else if (au) go("automations", null, null, au[1]);
     else if (a) { view.ask = +a[1]; go("inbox"); el.querySelector(`#mc-ask-${a[1]}`)?.scrollIntoView?.({ block: "start" }); }
     else if (r) go("inbox", null, +r[1]);
     else if (m) go("tasks", +m[1]);
-    else if (["overview", "inbox", "tasks", "submit", "settings"].includes(h)) go(h);
+    else if (p) { view.podcastId = +p[1]; go("podcasts"); loadPodcastDetail(+p[1]); }
+    else if (["overview", "inbox", "tasks", "automations", "podcasts", "submit", "settings"].includes(h)) go(h);
   }
   async function showAlert(raw) {
     const payload = decodeAlerts(raw);
-    view.tab = "inbox"; view.task = null; view.review = null; closeStream(); detail = null; rv = null;
+    view.tab = "inbox"; view.task = null; view.review = null; view.autoId = null; closeStream(); detail = null; rv = null;
     alertCtx = { payload, explanations: null, error: payload ? null : "This link doesn't carry a readable alert." };
     render();
     if (!payload) return;
@@ -386,10 +498,19 @@ export function mount(root, opts = {}) {
         <div class="mc-body"><pre>${esc(a.x || "")}</pre>
           ${ex?.means ? `<div class="mc-sec">What it means</div><p>${esc(ex.means)}</p>` : ""}
           ${steps ? `<div class="mc-sec">What to do</div>${steps}` : ""}
+          ${ex?.now?.container ? `<div class="mc-hint">container ${esc(ex.now.container.name)} is ${esc(ex.now.container.state)} now</div>` : ""}
+          ${ex?.now?.item ? alertItem(ex.now.item) : ""}
           ${!ex && !error ? `<div class="mc-hint">Looking up what this means…</div>` : ""}</div></div>`;
     }).join("");
     return back + `<div class="mc-hint" style="margin-bottom:.5rem">${esc(payload.h || "")} ${esc(when)}${payload.more ? ` · ${esc(payload.more)} more alert(s) didn't fit in the link` : ""}</div>`
       + cards + (error ? `<div class="mc-err" style="padding:0 0 .5rem">${esc(error)}</div>` : "");
+  }
+  function alertItem(it) {
+    const fresh = data.board?.items?.find(x => x.id === it.id) || it;
+    const quiet = ["acked", "snoozed"].includes(fresh.attention);
+    return `<div class="mc-sec">Automation: <a href="#automation/${esc(it.id)}" data-au-open="${esc(it.id)}">${esc(it.name)}</a> ${auChip(fresh.state)}${quiet ? ` <span class="faint">${esc(fresh.attention)}</span>` : ""}</div>
+      ${(it.reasons || []).map(r => `<div>${esc(r.text)}</div>`).join("")}
+      <div class="mc-acts" style="margin-top:.4rem"><button data-au-ack="${esc(it.id)}" data-days="7">Acknowledge 7 d</button><button data-au-snooze="${esc(it.id)}" data-hours="24">Snooze 1 d</button></div>`;
   }
   async function loadReview(id) {
     try { rv = await api(`/api/v1/tasks/${id}/review`); }
@@ -409,7 +530,7 @@ export function mount(root, opts = {}) {
     clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove("show"), 1800);
   }
   function topbar() {
-    const n = needsYou().length;
+    const nb = boardNeeds(data.board).length, n = needsYou().length + nb;
     const w = data.workers, gate = w?.gate;
     const conn = data.error ? `<span class="mc-dot bad"></span>${esc(data.error.status === 401 ? "API key needed" : "can't reach agent-loopd")}`
       : !data.loadedAt ? `<span class="mc-dot"></span>connecting…`
@@ -417,8 +538,8 @@ export function mount(root, opts = {}) {
         + (gate?.configured ? ` · <span class="mc-dot ${gate.healthy ? "ok" : "bad"}"></span>gate` : "");
     const tab = (id, label, extra = "") => `<button data-tab="${id}" class="${view.tab === id && view.task == null ? "on" : ""}">${label}${extra}</button>`;
     return `<div class="mc-top"><h1>Mission Control</h1>
-      <div class="mc-tabs">${tab("overview", "Overview")}${tab("inbox", "Needs you", n ? `<span class="n">${n}</span>` : "")}${tab("tasks", "Tasks")}${tab("submit", "Submit")}${proxied ? "" : tab("settings", "Settings")}</div>
-      <span class="mc-sp"></span><span class="mc-conn">${conn}</span>
+      <div class="mc-tabs">${tab("overview", "Overview")}${tab("inbox", "Needs you", n ? `<span class="n">${n}</span>` : "")}${tab("tasks", "Tasks")}${tab("automations", "Automations", nb ? `<span class="n">${nb}</span>` : "")}${tab("podcasts", "Podcasts")}${tab("submit", "Submit")}${proxied ? "" : tab("settings", "Settings")}</div>
+      <span class="mc-sp"></span><button class="primary" data-pod-modal="open">+ New Podcast</button><span class="mc-conn">${conn}</span>
       <button data-act="refresh" title="Refresh now (also every 15 s)">↻</button></div>`;
   }
   function taskRow(t, child) {
@@ -447,6 +568,16 @@ export function mount(root, opts = {}) {
         ${(s.active || []).length ? `<div class="mc-hint" style="margin-top:.3rem">now: ${(s.active || []).map(a => esc(`${a.user || a.caller || "?"} (${a.priority || a.class || "?"})`)).join(", ")}</div>` : ""}</div>`;
     }).join("")}</div></div>`;
   }
+  function boardPanel() {
+    const b = data.board;
+    if (!b) return data.boardError ? `<div class="mc-panel"><h2>Automations</h2><div class="mc-err">${esc(data.boardError.message)}</div></div>` : "";
+    const c = b.counts || {};
+    const stale = Object.entries(b.hosts || {}).filter(([, h]) => h.stale).map(([k]) => k);
+    return `<div class="mc-panel"><h2>Automations <span class="c">${c.total ?? 0}</span><a class="faint" style="margin-left:auto;text-transform:none;letter-spacing:0" href="#automations" data-tab="automations">open</a></h2>
+      <div class="mc-body"><div class="mc-meter"><div><b>${c.needs_you ?? 0}</b><span>need you</span></div><div><b>${c.failing ?? 0}</b><span>failing</span></div><div><b>${c.warn ?? 0}</b><span>warning</span></div><div><b>${c.ok ?? 0}</b><span>ok</span></div></div>
+      ${stale.length ? `<div class="mc-hint" style="margin-top:.35rem">not reporting: ${esc(stale.join(", "))}</div>` : ""}
+      ${b.stale ? `<div class="mc-hint">the board is unreachable: showing its last answer</div>` : ""}</div></div>`;
+  }
   const PRIO_RANK = { interactive: 0, user: 1, background: 2 };
   function overview() {
     if (data.error && !data.loadedAt) return connectHelp();
@@ -472,7 +603,7 @@ export function mount(root, opts = {}) {
         ${paused.length ? `<div class="mc-panel"><h2>Paused <span class="c">${paused.length}</span></h2>${list(paused, "")}</div>` : ""}
         <div class="mc-panel"><h2>Needs you <span class="c">${needsYou().length}</span></h2>${list(needsYou().slice(0, 6), "Nothing waiting on you.")}</div>
       </div>
-      <div class="mc-grid">${gatePanel()}
+      <div class="mc-grid">${boardPanel()}${gatePanel()}
         <div class="mc-panel"><h2>Finished, last 24 h</h2>${list(recent, "Nothing finished in the last day.")}</div>
         ${d && Object.keys(data.workers.locks || {}).length ? `<div class="mc-panel"><h2>Locks</h2><div class="mc-body mc-kv">${Object.entries(data.workers.locks).map(([k, v]) => `<span class="k">${esc(k)}</span><span>task #${esc(v.task_id ?? v)}</span>`).join("")}</div></div>` : ""}
       </div>`;
@@ -492,11 +623,92 @@ export function mount(root, opts = {}) {
       </div>`).join("")}
       <div class="mc-hint" style="padding:.4rem .65rem">An answered decision is added to the repo's CLAUDE.md (## Decisions) on the task's branch, so later todos see it.</div></div>`;
   }
+  const dismissedTasks = () => data.tasks.filter(t => t.parent_id == null && isDismissed(t));
+  function inboxRow(t, dismissedView) {
+    const row = String(t.kind).startsWith("code-pr") ? taskRow(t).replace(`data-task="${esc(t.id)}"`, `data-review="${esc(t.id)}"`) : taskRow(t);
+    const acts = dismissedView
+      ? `<button data-restore="${esc(t.id)}" title="Back to Needs you">Restore</button><button class="danger" data-delete="${esc(t.id)}" title="Permanently delete this task and its run data">Delete…</button>`
+      : `<input type="text" data-f="note:${esc(t.id)}" placeholder="note (optional)" maxlength="300" value="${esc(view.notes[t.id] || "")}"><button data-dismiss="${esc(t.id)}" title="Take it out of Needs you (Dismissed brings it back)">Dismiss</button>`;
+    return `<div class="mc-irow">${dismissedView ? "" : `<label class="mc-sel"><input type="checkbox" data-sel="${esc(t.id)}" ${view.sel.has(t.id) ? "checked" : ""} aria-label="select #${esc(t.id)}"></label>`}<div class="mc-imain">${row}</div><div class="mc-iact">${acts}</div></div>`;
+  }
+  function boardInbox() {
+    const needs = boardNeeds(data.board);
+    if (!needs.length) return "";
+    return `<div class="mc-panel" style="margin-bottom:.7rem"><h2>Automations <span class="c">${needs.length}</span><span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">failing and not acknowledged, or flagged by you</span></h2>
+      ${needs.map(i => `<div class="mc-task" data-au-open="${esc(i.id)}"><div class="tt"><div class="t1">${auChip(i.state)}<span class="nm">${esc(i.name)}</span><span class="mc-pr">${esc(i.host)}</span></div>
+        <div class="gl">${esc(topReason(i)?.text || (i.annotation?.flag ? "flagged by you" : ""))}</div></div><span class="rt">${i.last ? rel(i.last) : ""}</span></div>`).join("")}</div>`;
+  }
   function inbox() {
     const items = needsYou().filter(t => !asking().has(t.id));
-    return askCards() + `<div class="mc-panel"><h2>Needs you <span class="c">${items.length}</span><span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">runs waiting for your call</span></h2>
-      ${items.length ? items.map(t => String(t.kind).startsWith("code-pr") ? taskRow(t).replace(`data-task="${esc(t.id)}"`, `data-review="${esc(t.id)}"`) : taskRow(t)).join("") : `<div class="mc-empty">Nothing waiting on you.</div>`}
-      <div class="mc-hint" style="padding:.4rem .65rem">Escalated runs and runs that failed this week. Open one to read the order, diff, checks and review, then Approve &amp; PR, Steer, Re-plan, Retry or Dismiss.</div></div>`;
+    const gone = dismissedTasks();
+    view.sel = new Set([...view.sel].filter(id => items.some(t => t.id === id)));
+    const toggle = `<span class="mc-seg"><button data-dview="0" class="${view.dismissed ? "" : "on"}">Needs you ${items.length}</button><button data-dview="1" class="${view.dismissed ? "on" : ""}">Dismissed ${gone.length}</button></span>`;
+    if (view.dismissed) {
+      return `<div class="mc-panel"><h2>Dismissed <span class="c">${gone.length}</span>${toggle}</h2>
+        ${gone.length ? gone.map(t => inboxRow(t, true)).join("") : `<div class="mc-empty">Nothing dismissed.</div>`}
+        <div class="mc-hint" style="padding:.4rem .65rem"><b>Restore</b> puts a task back in Needs you. <b>Delete…</b> erases it for good (rows and run folder; the git branch and PR stay).</div></div>`;
+    }
+    const n = view.sel.size, stale = staleIds(items, view.staleDays, Date.now() / 1000).length;
+    const bulk = items.length ? `<div class="mc-bar">
+        <label class="faint" style="display:inline-flex;gap:.3rem;align-items:center"><input type="checkbox" data-selall ${n && n === items.length ? "checked" : ""}> all</label>
+        <button data-bulk="selected" ${n ? "" : "disabled"}>Dismiss selected${n ? ` (${n})` : ""}</button>
+        <span class="faint">or select those untouched for</span><input type="text" inputmode="numeric" data-f="stale" value="${view.staleDays}" style="width:4.5rem"><span class="faint">days or more</span>
+        <button data-bulk="stale" ${stale ? "" : "disabled"}>Select ${stale} old</button></div>` : "";
+    return askCards() + boardInbox() + `<div class="mc-panel"><h2>Needs you <span class="c">${items.length}</span>${toggle}</h2>${bulk}
+      ${items.length ? items.map(t => inboxRow(t, false)).join("") : `<div class="mc-empty">Nothing waiting on you.</div>`}
+      <div class="mc-hint" style="padding:.4rem .65rem">Escalated runs and runs that failed this week. <b>Dismiss</b> clears an entry from here (reversible under Dismissed); open one to read the order, diff, checks and review, then Approve &amp; PR, Steer, Re-plan, Retry or Dismiss.</div></div>`;
+  }
+  function copyBtn(text) { return `<button data-au-copy="${esc(text)}" title="Copy">copy</button>`; }
+  function automationsView() {
+    if (view.autoId != null) return automationDetail();
+    const b = data.board;
+    if (!b) return data.boardError ? `<div class="mc-panel"><div class="mc-err">Automation board: ${esc(data.boardError.message)}</div></div>` : `<div class="mc-empty">Loading the board…</div>`;
+    const c = b.counts || {}, f = view.auFilter;
+    const tile = (st, n, label) => `<button data-au-filter="${st}" class="${f.state === st ? "on" : ""}"><b>${n ?? 0}</b> ${label}</button>`;
+    const hosts = Object.entries(b.hosts || {});
+    const rows = boardFilter(b.items, f);
+    return `<div class="mc-panel"><div class="mc-bar">${tile("needs", c.needs_you, "need you")}${tile("bad", c.failing, "failing")}${tile("warn", c.warn, "warning")}${tile("ok", c.ok, "ok")}${tile("quiet", (c.acked || 0) + (c.snoozed || 0), "acknowledged/snoozed")}
+        <span class="faint">${c.missed_24h ?? 0} missed runs in 24 h</span>${b.stale ? `<span class="mc-err">board unreachable: last answer shown</span>` : ""}</div>
+      <div class="mc-bar"><input type="search" data-auf="q" placeholder="Filter: name, host, group, problem" value="${esc(f.q)}">
+        <select data-auf="host"><option value="">every host</option>${hosts.map(([h]) => `<option ${f.host === h ? "selected" : ""}>${esc(h)}</option>`).join("")}</select>
+        ${f.state || f.q || f.host ? `<button data-au-filter="">clear</button>` : ""}
+        <span class="faint">${rows.length} of ${(b.items || []).length}</span>
+        <span class="faint" style="margin-left:auto">${hosts.map(([h, i]) => `${auDot(i.stale ? "warn" : "ok")}${esc(h)}`).join(" ")}</span></div>
+      ${rows.length ? rows.map(i => {
+        const r = topReason(i);
+        return `<div class="mc-task" data-au-open="${esc(i.id)}"><div class="tt"><div class="t1">${auChip(i.state)}<span class="nm">${esc(i.name)}</span><span class="mc-pr">${esc(i.host)}</span>${i.annotation?.star ? `<span title="starred">★</span>` : ""}${i.annotation?.flag ? `<span class="mc-pr">flagged</span>` : ""}${["acked", "snoozed"].includes(i.attention) ? `<span class="mc-pr">${esc(i.attention)}</span>` : ""}</div>
+          <div class="gl">${esc(i.schedule_text || "")}${r ? ` · ${esc(r.text)}` : ""}</div></div><span class="rt" title="${esc(clock(i.last))}">${i.last ? rel(i.last) : "—"}</span></div>`;
+      }).join("") : `<div class="mc-empty">${(b.items || []).length ? "Nothing matches." : "The board has no automations."}</div>`}</div>`;
+  }
+  function automationDetail() {
+    const i = data.board?.items?.find(x => x.id === view.autoId);
+    const back = `<div class="mc-back"><button data-tab="automations">← Automations</button></div>`;
+    if (!i) return back + `<div class="mc-panel"><div class="mc-empty">${data.board ? `No automation "${esc(view.autoId)}".` : "Loading the board…"}</div></div>`;
+    const a = i.annotation || {}, runs = i.history?.runs || [], changes = i.history?.changes || [];
+    const quiet = ["acked", "snoozed"].includes(i.attention);
+    const problem = (i.reasons || []).some(r => ["needs", "bad"].includes(r.level));
+    return back + `<div class="mc-panel"><h2>${esc(i.name)} ${auChip(i.state)}${quiet ? ` <span class="faint">${esc(i.attention)}</span>` : ""}</h2><div class="mc-body">
+      <div class="mc-kv"><span class="k">Host</span><span>${esc(i.host)}${i.host_stale ? ` <span class="faint">(not reporting)</span>` : ""}</span>
+        <span class="k">Schedule</span><span>${esc(i.schedule_text || "—")}</span>
+        <span class="k">Last run</span><span>${i.last ? `${esc(clock(i.last))} (${rel(i.last)})` : "—"} ${i.result ? esc(i.result) : ""}${i.duration != null ? ` · took ${dur(i.duration)}` : ""}</span>
+        <span class="k">Next run</span><span>${i.next ? `${esc(clock(i.next))} (${rel(i.next)})` : "—"}</span>
+        <span class="k">Group</span><span>${esc(i.group || "—")}</span></div>
+      <p>${esc(i.what || "")}</p>
+      <div class="mc-sec">Checks</div>
+      ${(i.reasons || []).length ? i.reasons.map(r => `<div style="margin-bottom:.3rem">${esc(r.level)}: ${esc(r.text)}${r.action ? `<div class="mc-acts"><code>${esc(r.action)}</code>${copyBtn(r.action)}</div>` : ""}</div>`).join("") : `<div>all checks pass</div>`}
+      ${problem || quiet ? `<div class="mc-acts" style="margin-top:.5rem"><span class="faint">Acknowledge</span>${[1, 7, 30].map(d => `<button data-au-ack="${esc(i.id)}" data-days="${d}">${d} d</button>`).join("")}${a.ack ? `<button data-au-ack="${esc(i.id)}" data-days="0">clear</button><span class="faint">until ${esc(clock(a.ack.until))}${a.ack.fp !== i.fp ? " (problem changed since)" : ""}</span>` : ""}</div>
+        <div class="mc-acts"><span class="faint">Snooze</span>${[[4, "4 h"], [24, "1 d"], [72, "3 d"]].map(([h, l]) => `<button data-au-snooze="${esc(i.id)}" data-hours="${h}">${l}</button>`).join("")}${a.snooze_until ? `<button data-au-snooze="${esc(i.id)}" data-hours="0">clear</button><span class="faint">until ${esc(clock(a.snooze_until))}</span>` : ""}</div>
+        <div class="mc-hint">Acknowledge hides it from Needs you until it expires or the problem changes; snooze hides it for a fixed time.</div>` : ""}
+      <div class="mc-acts" style="margin-top:.5rem"><button data-au-flag="${esc(i.id)}" data-v="${a.flag ? 0 : 1}">${a.flag ? "Unflag" : "⚑ Flag: needs me"}</button><button data-au-star="${esc(i.id)}" data-v="${a.star ? 0 : 1}">${a.star ? "★ Unstar" : "☆ Star"}</button></div>
+      <form data-form="au-note" data-id="${esc(i.id)}"><textarea name="note" placeholder="Note: what to do, what you tried, why it's flagged …">${esc(a.note || "")}</textarea>
+        <div class="mc-acts"><button type="submit">Save note</button>${a.updated ? `<span class="faint">edited ${rel(a.updated)}</span>` : ""}</div></form>
+      <div class="mc-sec">Run by hand</div>
+      ${(i.manual || []).map(m => `<div class="mc-acts"><code>${esc(m)}</code>${copyBtn(m)}</div>`).join("") || `<div class="faint">—</div>`}
+      ${i.logs ? `<div class="mc-sec">Logs</div><div class="mc-acts"><code>${esc(i.logs)}</code>${copyBtn(i.logs)}</div>` : ""}
+      ${(i.log || []).length ? `<pre>${esc(i.log.join("\n"))}</pre>` : ""}
+      ${runs.length ? `<div class="mc-sec">Recent runs</div>${runs.slice(0, 12).map(r => `<div class="faint">${esc(clock(r.t))} · ${rel(r.t)} · ${esc(r.result || "?")}${r.duration != null ? ` · ${dur(r.duration)}` : ""}</div>`).join("")}` : ""}
+      ${changes.length ? `<div class="mc-sec">Status changes</div>${changes.slice(-8).reverse().map(c => `<div class="faint">${esc(clock(c.t))} · ${esc(c.from || "—")} → ${esc(c.to)}${c.text ? ` · ${esc(c.text)}` : ""}</div>`).join("")}` : ""}
+      ${i.config ? `<div class="mc-sec">Config</div><div class="faint">${esc(i.config)}</div>` : ""}</div></div>`;
   }
   function tasksView() {
     const f = view.filter, q = f.q.trim().toLowerCase();
@@ -538,6 +750,9 @@ export function mount(root, opts = {}) {
           ${acts.map(a => `<button data-action="${esc(a)}" data-id="${esc(t.id)}" class="${a === "cancel" ? "danger" : ""}">${a[0].toUpperCase() + a.slice(1)}</button>`).join("")}
           ${!TERMINAL.includes(t.state) ? `<label class="faint" style="display:inline-flex;align-items:center;gap:.3rem">priority <select data-prio="${esc(t.id)}">${["interactive", "user", "background"].map(p => `<option ${t.priority === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>` : ""}
           ${["escalated", "failed"].includes(t.state) && String(t.kind).startsWith("code-pr") ? `<button class="primary" data-review="${t.id}">Review &amp; decide…</button>` : ""}
+          ${["escalated", "failed"].includes(t.state) && t.parent_id == null && !t.worker_id ? `<button data-dismiss="${t.id}" title="Take it out of Needs you">Dismiss</button>` : ""}
+          ${isDismissed(t) ? `<button data-restore="${t.id}">Restore</button>` : ""}
+          ${TERMINAL.includes(t.state) && t.parent_id == null && !t.worker_id ? `<button class="danger" data-delete="${t.id}" title="Permanently delete this task and its run data (the git branch and PR stay)">Delete…</button>` : ""}
         </div>
         <div class="mc-kv">
           <span class="k">Kind</span><span>${esc(t.kind)} · priority ${esc(t.priority)} · owner ${esc(t.owner)}</span>
@@ -671,6 +886,9 @@ export function mount(root, opts = {}) {
       : kind === "research" ? `<span></span><span class="mc-hint">Runs the next queued deep dive (deep_dive.py on latitude). Optional note:</span>
         <label>Note</label><input name="note" placeholder="what this run is for">`
       : kind === "brief" ? `<span></span><span class="mc-hint">Runs the morning brief now (rss_brief.py on latitude).</span>`
+      : kind === "homelab" ? `<span></span><span class="mc-hint">Weekly alert triage now (homelab triage on pc): verdicts, CHECK and a PR. Strata waits for the gate's slot; claude uses the cloud.</span>
+        <label>Agent</label><select name="agent"><option>strata</option><option>claude</option></select>
+        <label>PR</label><select name="pr"><option value="yes">open a PR, flag the board</option><option value="no">agent + CHECK only (--no-pr)</option></select>`
       : `<label class="full">Input (JSON)</label><textarea class="full" name="input">{\n  "goal": ""\n}</textarea>`}
       <label>Priority</label><select name="priority"><option>user</option><option>background</option><option>interactive</option></select>
       <span></span><span class="mc-acts"><button class="primary" type="submit">Submit</button></span>
@@ -690,27 +908,232 @@ export function mount(root, opts = {}) {
       <span></span><span class="mc-hint">Stored only in this browser (localStorage).</span>
       <span></span><span class="mc-acts"><button class="primary" type="submit">Save &amp; connect</button></span></form>`;
   }
+  async function loadPodcastSources() {
+    try {
+      const r = await api("/api/v1/podcasts/sources?limit=100");
+      data.podSources = r.sources || [];
+    } catch { data.podSources = []; }
+    if (view.podModal) render();
+  }
+  async function loadPodcastDetail(id) {
+    try {
+      const r = await api(`/api/v1/podcasts/${id}`);
+      podDetail = r.episode;
+    } catch (e) { podDetail = { error: e.message, task_id: id }; }
+    if (view.tab === "podcasts") render();
+  }
+  function savePlayerProgress(ep, pos, spd) {
+    if (!ep || !ep.task_id) return;
+    api(`/api/v1/podcasts/${ep.task_id}/progress`, { method: "POST", body: JSON.stringify({ position_s: pos, speed: spd }) }).catch(() => {});
+  }
+  function mountPlayer(ep, seekTo = null) {
+    if (!ep || !ep.ready) return;
+    const same = player.episode && player.episode.task_id === ep.task_id;
+    player.episode = ep;
+    if (!same) {
+      const initSpeed = clampSpeed(ep.progress?.speed || player.speed);
+      player.speed = initSpeed;
+      store.set("podSpeed", initSpeed);
+      const src = podcastAudioUrl(cfg.apiBase, ep.task_id, proxied ? "" : cfg.key);
+      const speeds = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+      playerHost.innerHTML = `<div class="mc-player">
+        <div style="min-width:160px;max-width:260px"><div style="font-weight:600;color:var(--head);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(ep.title)}</div>
+          <div class="faint" style="font-size:.75rem">${formatClock(ep.duration_s)} · ${(ep.chapters || []).length} chapters</div></div>
+        <div class="mc-acts"><button data-pod-skip="-15">-15s</button><button data-pod-skip="30">+30s</button></div>
+        <audio controls preload="metadata" src="${esc(src)}"></audio>
+        <div class="mc-speed">
+          <button data-pod-speed-step="-0.1" title="Slower">-0.1×</button>
+          ${speeds.map(s => `<button data-pod-speed="${s}" class="${Math.abs(s - initSpeed) < 0.01 ? "on" : ""}">${s}×</button>`).join("")}
+          <button data-pod-speed-step="0.1" title="Faster">+0.1×</button>
+          <span class="mc-chip" data-pod-speed-label>${initSpeed}×</span>
+        </div>
+        <a href="${esc(src)}" download style="font-size:.78rem">Download</a>
+        <button data-pod-close-player title="Close player">✕</button>
+      </div>`;
+      const audio = playerHost.querySelector("audio");
+      const applySpeed = spd => {
+        const next = clampSpeed(spd);
+        player.speed = next;
+        store.set("podSpeed", next);
+        audio.playbackRate = next;
+        audio.preservesPitch = true;
+        audio.mozPreservesPitch = true;
+        audio.webkitPreservesPitch = true;
+        const lbl = playerHost.querySelector("[data-pod-speed-label]");
+        if (lbl) lbl.textContent = `${next}×`;
+        playerHost.querySelectorAll("[data-pod-speed]").forEach(b => b.classList.toggle("on", Math.abs(+b.dataset.podSpeed - next) < 0.01));
+      };
+      audio.addEventListener("loadedmetadata", () => {
+        applySpeed(player.speed);
+        const startPos = seekTo != null ? seekTo : Number(ep.progress?.position_s || 0);
+        if (startPos > 0 && startPos < (audio.duration || Infinity) - 2) audio.currentTime = startPos;
+      });
+      audio.addEventListener("timeupdate", () => {
+        const now = Date.now();
+        if (now - player.lastSaved > 10000) { player.lastSaved = now; savePlayerProgress(ep, audio.currentTime, player.speed); }
+      });
+      audio.addEventListener("pause", () => savePlayerProgress(ep, audio.currentTime, player.speed));
+      playerHost._applySpeed = applySpeed;
+      audio.play?.().catch(() => {});
+    } else if (seekTo != null) {
+      const audio = playerHost.querySelector("audio");
+      if (audio) { audio.currentTime = seekTo; audio.play?.().catch(() => {}); }
+    }
+  }
+  function podcastModalView() {
+    if (!view.podModal) return "";
+    const q = (view.podSrcQ || "").trim().toLowerCase();
+    const srcs = (data.podSources || []).filter(s => !q || s.title.toLowerCase().includes(q) || s.path.toLowerCase().includes(q) || s.group.toLowerCase().includes(q));
+    return `<div class="mc-modal-bg" data-pod-modal="bg"><div class="mc-modal">
+      <header><h2>New Research Podcast (20–60 min)</h2><button data-pod-modal="close">✕</button></header>
+      <div class="mc-body"><form class="mc-form" data-form="podcast">
+        <label>Title (optional)</label><input name="title" placeholder="Auto-generated from context if blank">
+        <label>Target length</label><select name="duration_min">
+          <option value="20">20 minutes (~3,000 words)</option>
+          <option value="30" selected>30 minutes (~4,500 words)</option>
+          <option value="45">45 minutes (~6,800 words)</option>
+          <option value="60">60 minutes (~9,000 words)</option>
+        </select>
+        <label>Format</label><select name="format">
+          <option value="two-host" selected>NotebookLM Two-Host Dialogue (Host A + Host B)</option>
+          <option value="single">Single-Voice Executive Briefing</option>
+        </select>
+        <label>Angle</label><select name="angle">
+          <option value="high-level" selected>High-Level Synthesis (big picture &amp; takeaways)</option>
+          <option value="bull-bear">Investor Bull vs. Bear</option>
+          <option value="technical">Technical Mechanism Deep Dive</option>
+        </select>
+        <label class="full">Vault research reports &amp; notes (${podSelectedSources.size} selected)</label>
+        <input class="full" type="search" data-f="podSrcQ" value="${esc(view.podSrcQ)}" placeholder="Filter deep dives, company reports, projects…">
+        <div class="full mc-src-list">${srcs.length ? srcs.slice(0, 60).map(s => `<label class="mc-src-item">
+          <input type="checkbox" data-pod-src="${esc(s.path)}" ${podSelectedSources.has(s.path) ? "checked" : ""}>
+          <span class="mc-pr">${esc(s.group)}</span><span>${esc(s.title)}</span><span class="faint" style="margin-left:auto">${s.words}w</span>
+        </label>`).join("") : `<div class="faint">No vault reports loaded yet.</div>`}</div>
+        <label>Upload files / audio</label><div><input type="file" data-pod-upload multiple accept=".md,.txt,.pdf,.html,.mp3,.wav,.m4a,.ogg">
+          <div class="mc-hint">${podUploads.length ? podUploads.map(u => `📎 ${esc(u.filename)}`).join(" · ") : "Supports markdown, PDF, HTML, or audio (transcribed on Intel NPU)."}</div></div>
+        <label class="full">Extra URLs (one per line)</label><textarea class="full" name="urls" style="min-height:2.8rem" placeholder="https://…"></textarea>
+        <label class="full">Pasted notes / context</label><textarea class="full" name="raw_context" style="min-height:3.2rem" placeholder="Paste article text, company thesis, or meeting notes…"></textarea>
+        <label class="full">Research guidelines (what searches should be done)</label>
+        <textarea class="full" name="research_guidelines" style="min-height:3.8rem" placeholder="e.g. Search Q3 earnings backlog numbers, compare SMR licensing timeline vs competitors, check capex risks…"></textarea>
+        <label>Research depth</label><select name="research_mode">
+          <option value="targeted" selected>Targeted gap search (4 rounds via Odysseus)</option>
+          <option value="deep">Deep research (8 rounds via Odysseus)</option>
+          <option value="none">Context only (skip web search)</option>
+        </select>
+        <label>Recency</label><select name="recency"><option value="any">Any</option><option value="3m">Last 3 months</option><option value="1y" selected>Last 12 months</option><option value="3y">Last 3 years</option></select>
+        <span></span><span class="mc-acts"><button type="button" data-pod-modal="close">Cancel</button><button class="primary" type="submit">Generate Podcast</button></span>
+      </form></div></div></div>`;
+  }
+  function podcastsView() {
+    const eps = data.podcasts || [];
+    const cur = podDetail && !podDetail.error ? podDetail : null;
+    const listHtml = eps.length ? eps.map(ep => `<div class="mc-task" data-pod-open="${ep.task_id}">
+      <div class="tt"><div class="t1">${stateChip(ep.state)}<span class="nm">${esc(ep.title)}</span>
+        <span class="mc-pr">${esc(ep.format || "two-host")}</span>
+        <span class="mc-pr">${ep.ready ? formatClock(ep.duration_s) : `target ${ep.target_duration_min || 30}m`}</span>
+        <span class="faint">#${ep.task_id}</span></div>
+        <div class="gl">${esc(ep.summary || ep.note || "")}</div></div>
+      <div class="mc-acts">${ep.ready ? `<button class="primary" data-pod-play="${ep.task_id}">▶ Play</button>` : `<button data-task="${ep.task_id}">Live log</button>`}</div>
+    </div>`).join("") : `<div class="mc-empty">No podcasts yet. Click <b>+ New Podcast</b> to turn research reports + search guidelines into a 20–60 min episode.</div>`;
+    const detailHtml = cur ? `<div class="mc-panel"><h2>${esc(cur.title)} <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">${cur.ready ? formatClock(cur.duration_s) : cur.state}</span></h2>
+      <div class="mc-body">
+        ${cur.summary ? `<p style="margin-top:0">${esc(cur.summary)}</p>` : ""}
+        <div class="mc-acts" style="margin-bottom:.6rem">${cur.ready ? `<button class="primary" data-pod-play="${cur.task_id}">▶ Play Episode</button>` : ""}<button data-task="${cur.task_id}">Inspect Task #${cur.task_id}</button></div>
+        ${(cur.chapters || []).length ? `<h3 style="font-size:.78rem;color:var(--muted);text-transform:uppercase;margin:.5rem 0 .25rem">Chapters</h3>
+          <div>${cur.chapters.map(c => `<div class="mc-chap" data-pod-seek="${c.start_s}" data-pod-id="${cur.task_id}"><code class="faint">${formatClock(c.start_s)}</code><span>${esc(c.title)}</span></div>`).join("")}</div>` : ""}
+        ${(cur.transcript || []).length ? `<h3 style="font-size:.78rem;color:var(--muted);text-transform:uppercase;margin:.7rem 0 .25rem">Transcript (${cur.transcript.length} turns)</h3>
+          <div style="max-height:360px;overflow:auto;border:1px solid var(--line2);border-radius:6px">${cur.transcript.map(t => `<div class="mc-turn" data-pod-seek="${t.start_s}" data-pod-id="${cur.task_id}"><code class="faint">${formatClock(t.start_s)}</code> <b>Host ${esc(t.speaker)}</b>: ${esc(t.text)}</div>`).join("")}</div>` : ""}
+      </div></div>` : "";
+    return `<div class="mc-panel"><h2>Podcast Studio <span class="c">${eps.length}</span><span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">Intel NPU/CPU TTS · variable-speed playback</span></h2>${listHtml}</div>${detailHtml}`;
+  }
+
   function render() {
     if (!active && opts.lazy) return;
-    const focus = document.activeElement && el.contains(document.activeElement) ? document.activeElement.dataset.f : null;
+    const fe = document.activeElement && el.contains(document.activeElement) ? document.activeElement : null;
+    const focus = fe ? fe.dataset.f : null, focusAu = fe ? fe.dataset.auf : null;
     let body;
     if (alertCtx) body = alertView();
     else if (view.review != null) body = reviewView();
     else if (view.task != null) body = detailView();
     else if (view.tab === "settings") body = `<div class="mc-panel"><h2>Settings</h2><div class="mc-body">${settingsForm()}</div></div>`;
     else if (data.error && data.error.status === 401) body = connectHelp();
-    else body = { overview, inbox, tasks: tasksView, submit: submitView }[view.tab]?.() ?? overview();
-    el.innerHTML = topbar() + `<div class="mc-main">${body}</div>`;
-    if (focus) { const i = el.querySelector(`[data-f="${focus}"]`); if (i) { i.focus(); if (i.setSelectionRange && i.value) i.setSelectionRange(i.value.length, i.value.length); } }
+    else body = { overview, inbox, tasks: tasksView, automations: automationsView, podcasts: podcastsView, submit: submitView }[view.tab]?.() ?? overview();
+    viewHost.innerHTML = topbar() + `<div class="mc-main">${body}</div>` + podcastModalView();
+    if (focusAu) { const i = viewHost.querySelector(`[data-auf="${focusAu}"]`); if (i) { i.focus(); if (i.setSelectionRange && i.value) i.setSelectionRange(i.value.length, i.value.length); } }
+    if (focus) { const i = viewHost.querySelector(`[data-f="${focus}"]`); if (i) { i.focus(); if (i.setSelectionRange && i.value) i.setSelectionRange(i.value.length, i.value.length); } }
   }
   function renderDetail() { if (view.task != null) render(); }
 
+  // ---------------------------------------------------------------- dismiss / restore / delete
+  async function dismissIds(ids, btn) {
+    if (btn) btn.disabled = true;
+    let ok = 0, last = "";
+    for (const id of ids) {
+      try { await api(`/api/v1/tasks/${id}/action`, { method: "POST", body: JSON.stringify({ action: "dismiss", note: (view.notes[id] || "").trim() }) }); ok++; view.sel.delete(id); delete view.notes[id]; }
+      catch (err) { last = `#${id}: ${err.message}`; }
+    }
+    toast(ok === ids.length ? `${ok} dismissed` : `${ok} of ${ids.length} dismissed; ${last}`);
+    await refresh();
+    if (view.task != null) loadDetail(view.task, true);
+  }
+  async function restoreId(id, btn) {
+    if (btn) btn.disabled = true;
+    try { await api(`/api/v1/tasks/${id}/action`, { method: "POST", body: JSON.stringify({ action: "restore" }) }); toast(`#${id} is back in Needs you`); }
+    catch (err) { toast(`restore failed: ${err.message}`); }
+    await refresh();
+    if (view.task != null) loadDetail(view.task, true);
+  }
+  async function deleteTask(id, btn) {
+    const t = data.tasks.find(x => x.id === id) || detail?.task;
+    let plan;
+    try { plan = await api(`/api/v1/tasks/${id}/delete-plan`); }
+    catch (err) { toast(`can't delete: ${err.message}`); return; }
+    if (!confirm(deleteWarning(t ? `${taskLabel(t)} (#${id})` : `task #${id}`, plan))) return;
+    if (btn) btn.disabled = true;
+    try { await api(`/api/v1/tasks/${id}`, { method: "DELETE" }); toast(`#${id} deleted`); }
+    catch (err) { toast(`delete failed: ${err.message}`); await refresh(); return; }
+    view.sel.delete(id);
+    await refresh();
+    if (view.task === id) go(view.tab === "inbox" ? "inbox" : "tasks");
+  }
+
   // ---------------------------------------------------------------- events
   el.addEventListener("click", async e => {
-    const t = e.target.closest("[data-tab],[data-task],[data-review],[data-act],[data-action]");
+    const t = e.target.closest("[data-tab],[data-task],[data-review],[data-act],[data-action],[data-dismiss],[data-restore],[data-delete],[data-bulk],[data-dview],[data-pod-modal],[data-pod-open],[data-pod-play],[data-pod-seek],[data-pod-speed],[data-pod-speed-step],[data-pod-skip],[data-pod-close-player]");
     if (!t || !el.contains(t)) return;
     const d = t.dataset;
-    if (d.tab) { e.preventDefault(); go(d.tab); }
+    if (d.podModal === "open") { view.podModal = true; podUploads = []; podSelectedSources = new Set(); render(); loadPodcastSources(); return; }
+    if (d.podModal === "close" || (d.podModal === "bg" && e.target === t)) { view.podModal = false; render(); return; }
+    if (d.podClosePlayer != null) { playerHost.innerHTML = ""; player.episode = null; return; }
+    if (d.podSpeed != null) { playerHost._applySpeed?.(+d.podSpeed); return; }
+    if (d.podSpeedStep != null) { playerHost._applySpeed?.(player.speed + +d.podSpeedStep); return; }
+    if (d.podSkip != null) { const a = playerHost.querySelector("audio"); if (a) a.currentTime = Math.max(0, (a.currentTime || 0) + +d.podSkip); return; }
+    if (d.podPlay) {
+      e.stopPropagation();
+      const id = +d.podPlay;
+      const ep = (podDetail && podDetail.task_id === id ? podDetail : data.podcasts.find(x => x.task_id === id));
+      if (ep && ep.ready) mountPlayer(ep);
+      else { await loadPodcastDetail(id); if (podDetail && podDetail.ready) mountPlayer(podDetail); }
+      return;
+    }
+    if (d.podSeek != null) {
+      const id = +d.podId, sec = +d.podSeek;
+      const ep = (podDetail && podDetail.task_id === id ? podDetail : data.podcasts.find(x => x.task_id === id));
+      if (ep && ep.ready) mountPlayer(ep, sec);
+      return;
+    }
+    if (d.podOpen) { const id = +d.podOpen; view.podcastId = id; loadPodcastDetail(id); return; }
+    if (d.dview != null) { view.dismissed = d.dview === "1"; render(); }
+    else if (d.dismiss) { await dismissIds([+d.dismiss], t); }
+    else if (d.restore) { await restoreId(+d.restore, t); }
+    else if (d.delete) { await deleteTask(+d.delete, t); }
+    else if (d.bulk === "stale") { view.sel = new Set(staleIds(needsYou().filter(x => !asking().has(x.id)), view.staleDays, Date.now() / 1000)); render(); }
+    else if (d.bulk === "selected") {
+      const ids = [...view.sel];
+      if (ids.length > 1 && !confirm(`Dismiss ${ids.length} tasks from Needs you? They stay under Dismissed and can be restored.`)) return;
+      await dismissIds(ids, t);
+    }
+    else if (d.tab) { e.preventDefault(); go(d.tab); }
     else if (d.review) { e.preventDefault(); go("inbox", null, +d.review); }
     else if (d.task) { e.preventDefault(); go(view.tab === "inbox" ? "inbox" : "tasks", +d.task); }
     else if (d.act === "refresh") { await refresh(); if (view.task != null) loadDetail(view.task, true); toast("refreshed"); }
@@ -722,12 +1145,52 @@ export function mount(root, opts = {}) {
       await refresh(); loadDetail(+d.id);
     }
   });
+  el.addEventListener("click", async e => {
+    const t = e.target.closest("[data-au-open],[data-au-filter],[data-au-ack],[data-au-snooze],[data-au-flag],[data-au-star],[data-au-copy]");
+    if (!t || !el.contains(t)) return;
+    const d = t.dataset;
+    if (d.auOpen != null) { e.preventDefault(); go("automations", null, null, d.auOpen); }
+    else if (d.auFilter != null) { view.auFilter = d.auFilter === "" ? { q: "", state: "", host: "" } : Object.assign({}, view.auFilter, { state: view.auFilter.state === d.auFilter ? "" : d.auFilter }); store.set("auFilter", view.auFilter); render(); }
+    else if (d.auAck != null) { const days = +d.days; await annotate(d.auAck, { ack: days ? { days } : false }, days ? `acknowledged for ${days} d` : "acknowledgement cleared"); }
+    else if (d.auSnooze != null) { const h = +d.hours; await annotate(d.auSnooze, { snooze_hours: h }, h ? `snoozed for ${h} h` : "snooze cleared"); }
+    else if (d.auFlag != null) { await annotate(d.auFlag, { flag: d.v === "1" }, d.v === "1" ? "flagged" : "unflagged"); }
+    else if (d.auStar != null) { await annotate(d.auStar, { star: d.v === "1" }); }
+    else if (d.auCopy != null) { try { await navigator.clipboard.writeText(d.auCopy); toast("copied"); } catch { toast("copy failed"); } }
+  });
+  el.addEventListener("input", e => {
+    const f = e.target.dataset.auf;
+    if (f) { view.auFilter[f] = e.target.value; store.set("auFilter", view.auFilter); render(); }
+  });
   el.addEventListener("input", e => {
     const f = e.target.dataset.f;
+    if (f === "podSrcQ") { view.podSrcQ = e.target.value; render(); return; }
+    if (f && f.startsWith("note:")) { view.notes[+f.slice(5)] = e.target.value; return; }
+    if (f === "stale") { view.staleDays = Math.max(1, +e.target.value || 1); render(); return; }
     if (f) { view.filter[f] = e.target.value; store.set("filter", view.filter); render(); }
   });
   el.addEventListener("change", async e => {
-    if (e.target.name === "kind" && e.target.closest("[data-form=submit]")) { view.submitKind = e.target.value; render(); }
+    if (e.target.dataset.podSrc) {
+      const p = e.target.dataset.podSrc;
+      if (e.target.checked) podSelectedSources.add(p); else podSelectedSources.delete(p);
+      return;
+    }
+    if (e.target.dataset.podUpload != null) {
+      for (const file of Array.from(e.target.files || [])) {
+        try {
+          const headers = cfg.key ? { Authorization: "Bearer " + cfg.key } : {};
+          const r = await fetch(`${cfg.apiBase}/api/v1/podcasts/upload?filename=${encodeURIComponent(file.name)}`, { method: "POST", headers, body: file });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          podUploads.push(await r.json());
+        } catch (err) { toast(`upload failed: ${err.message}`); }
+      }
+      render();
+      return;
+    }
+    if (e.target.dataset.sel) { const id = +e.target.dataset.sel; if (e.target.checked) view.sel.add(id); else view.sel.delete(id); render(); }
+    else if (e.target.dataset.selall != null) {
+      view.sel = e.target.checked ? new Set(needsYou().filter(x => !asking().has(x.id)).map(x => x.id)) : new Set(); render();
+    }
+    else if (e.target.name === "kind" && e.target.closest("[data-form=submit]")) { view.submitKind = e.target.value; render(); }
     else if (e.target.dataset.prio) {
       const id = +e.target.dataset.prio, priority = e.target.value;
       try { const out = await api(`/api/v1/tasks/${id}/action`, { method: "POST", body: JSON.stringify({ action: "priority", priority }) }); toast(`priority → ${out.priority}`); }
@@ -738,6 +1201,7 @@ export function mount(root, opts = {}) {
   el.addEventListener("submit", async e => {
     e.preventDefault();
     const form = e.target, fd = Object.fromEntries(new FormData(form));
+    if (form.dataset.form === "au-note") { await annotate(form.dataset.id, { note: fd.note || "" }, "note saved"); return; }
     if (form.dataset.form === "settings") {
       cfg.apiBase = (fd.apiBase || "").trim().replace(/\/$/, ""); cfg.key = (fd.key || "").trim();
       store.set("apiBase", cfg.apiBase); store.set("key", cfg.key);
@@ -770,6 +1234,30 @@ export function mount(root, opts = {}) {
       } catch (err) { toast(`${action} failed: ${err.message}`); form.querySelectorAll("button").forEach(b => { b.disabled = false; }); }
       return;
     }
+    if (form.dataset.form === "podcast") {
+      const urls = (fd.urls || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const input = {
+        title: (fd.title || "").trim(),
+        duration_min: +(fd.duration_min || 30),
+        format: fd.format || "two-host",
+        angle: fd.angle || "high-level",
+        vault_files: [...podSelectedSources],
+        upload_ids: podUploads.map(u => u.upload_id),
+        urls,
+        raw_context: (fd.raw_context || "").trim(),
+        research_guidelines: (fd.research_guidelines || "").trim(),
+        research_mode: fd.research_mode || "targeted",
+        recency: fd.recency || "any",
+      };
+      try {
+        const t = await api("/api/v1/tasks", { method: "POST", body: JSON.stringify({ kind: "podcast", input, priority: "user" }) });
+        view.podModal = false;
+        toast(`podcast #${t.id} queued`);
+        await refresh();
+        go("podcasts");
+      } catch (err) { toast("podcast submit failed: " + err.message); }
+      return;
+    }
     if (form.dataset.form === "submit") {
       const kind = fd.kind;
       let input;
@@ -777,6 +1265,7 @@ export function mount(root, opts = {}) {
         input = kind === "code-pr" ? { repo: fd.repo, todo_id: fd.todo_id.trim() }
           : kind === "research" ? (fd.note ? { note: fd.note } : {})
           : kind === "brief" ? {}
+          : kind === "homelab" ? { job: "triage", agent: fd.agent, pr: fd.pr !== "no" }
           : JSON.parse(fd.input || "{}");
       } catch (err) { toast("input isn't valid JSON"); return; }
       try {
