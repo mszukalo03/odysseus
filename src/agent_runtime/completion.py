@@ -108,9 +108,9 @@ def _current_run_claims(statement: str, *, execution_required: bool) -> list[tup
 def _ledger_wrote(ledger: EvidenceLedger) -> bool:
     """Whether any tool in this run could have made a change."""
     for event in ledger.events:
-        if not (event.authoritative and event.success):
+        if not event.success:
             continue
-        if event.kind == EvidenceKind.ARTIFACT_MUTATION:
+        if event.kind == EvidenceKind.ARTIFACT_MUTATION and event.authoritative:
             return True
         # The ledger keeps only a hash of the command, so a shell call or a
         # manage_* call counts as a possible write. Leniency here only lets a
