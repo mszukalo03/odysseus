@@ -8,16 +8,43 @@
 // It talks only to the API v1 (/api/v1/...). Standalone it sends the API key you enter in Settings
 // (kept in this browser's localStorage); behind the Odysseus proxy the proxy adds the key server-side.
 
-const ACTIVE = ["planned", "running", "checking", "reviewing"];
 const WAITING = ["queued", "waiting"];
-const TERMINAL = ["done", "pr", "escalated", "failed", "cancelled"];
 const STAGES = ["queued", "planned", "running", "checking", "reviewing", "pr"];
+const DEFAULT_META = {
+  states: ["queued", "waiting", "planned", "running", "checking", "reviewing", "paused", "done", "pr", "escalated", "failed", "cancelled"],
+  terminal: ["done", "pr", "escalated", "failed", "cancelled"],
+  priorities: ["interactive", "user", "background"],
+  kinds: ["code-pr", "research", "brief", "orchestrate"],
+  actions: ["pause", "resume", "cancel", "priority"],
+  inbox_actions: ["approve", "rereview", "steer", "replan", "retry", "dismiss"],
+};
 const STATE_CLS = {
   queued: "q", waiting: "q", planned: "a", running: "a", checking: "a", reviewing: "a", paused: "p",
   done: "ok", pr: "ok", escalated: "needs", failed: "bad", cancelled: "off",
 };
 const STATE_WORD = { pr: "PR opened", escalated: "needs you" };
-const KINDS = ["code-pr", "research", "brief", "orchestrate"];
+
+export function normalizeMeta(raw) {
+  const m = raw && typeof raw === "object" ? raw : {};
+  const pick = k => (Array.isArray(m[k]) && m[k].length ? m[k] : DEFAULT_META[k]);
+  const states = pick("states");
+  const terminal = pick("terminal");
+  const active = states.filter(s => !terminal.includes(s) && !WAITING.includes(s) && s !== "paused");
+  const filterStates = states.filter(s => !active.includes(s) && !WAITING.includes(s));
+  const priorities = pick("priorities");
+  return {
+    states,
+    terminal,
+    active,
+    filterStates,
+    priorities,
+    prioRank: Object.fromEntries(priorities.map((p, i) => [p, i])),
+    kinds: pick("kinds"),
+    actions: pick("actions"),
+    inbox_actions: pick("inbox_actions"),
+    sha: typeof m.sha === "string" ? m.sha : "",
+  };
+}
 
 const CSS = `
 .mc { --bg:#172133; --panel:#1e293b; --panel2:#243146; --line:#334155; --line2:#2a3649;
@@ -173,7 +200,8 @@ export function taskGoal(t) {
   return inp.order?.goal || inp.goal || inp.prompt || inp.note || inp.topic || (inp.args ? inp.args.join(" ") : "") || "";
 }
 /** Stage timeline from events: [{stage, state: done|cur|stop|fail|todo, secs}] plus totals parsed from notes. */
-export function stageInfo(task, events) {
+export function stageInfo(task, events, meta = DEFAULT_META) {
+  const term = (meta && meta.terminal) || DEFAULT_META.terminal;
   const reached = new Map();   // stage -> first time entered
   const spent = {};             // stage -> seconds spent, summed over every visit (rounds re-enter stages)
   let since = task.started ?? (events[0] && events[0].t);
@@ -185,7 +213,7 @@ export function stageInfo(task, events) {
     const m = /tokens (\d+)\/(\d+)/.exec(e.note || "");
     if (m) { tokensIn += +m[1]; tokensOut += +m[2]; }
   }
-  if (!TERMINAL.includes(task.state) && since != null && task.state !== "paused")
+  if (!term.includes(task.state) && since != null && task.state !== "paused")
     spent[task.state] = (spent[task.state] || 0) + Math.max(0, Date.now() / 1000 - since);
   if (!reached.has("queued")) reached.set("queued", task.started || (events[0] && events[0].t));
   const end = task.state;
@@ -193,7 +221,7 @@ export function stageInfo(task, events) {
   const stages = STAGES.map(stage => {
     let st = "todo";
     if (reached.has(stage)) st = "done";
-    if (stage === finalStage && !TERMINAL.includes(end)) st = "cur";
+    if (stage === finalStage && !term.includes(end)) st = "cur";
     if (stage === "pr" && (end === "pr" || end === "done")) st = "done";
     const secs = spent[stage] ?? null;
     return { stage, state: st, secs };
@@ -210,10 +238,12 @@ export function stageInfo(task, events) {
   return { stages, tokensIn, tokensOut };
 }
 /** Which actions make sense in this state. */
-export function allowedActions(t) {
-  if (TERMINAL.includes(t.state)) return [];
-  if (t.state === "paused") return ["resume", "cancel"];
-  return ["pause", "cancel"];
+export function allowedActions(t, meta = DEFAULT_META) {
+  const term = (meta && meta.terminal) || DEFAULT_META.terminal;
+  const avail = (meta && meta.actions) || DEFAULT_META.actions;
+  if (term.includes(t.state)) return [];
+  const want = t.state === "paused" ? ["resume", "cancel"] : ["pause", "cancel"];
+  return want.filter(a => avail.includes(a));
 }
 /** Open questions grouped by task, in the order they were asked: [{task_id, repo, todo_id, questions}]. */
 export function questionGroups(qs) {
@@ -270,7 +300,7 @@ export function mount(root, opts = {}) {
   const cfg = { apiBase: (opts.apiBase ?? store.get("apiBase", "")).replace(/\/$/, ""), key: proxied ? "" : store.get("key", "") };
   const routed = opts.useHash !== false;   // Odysseus owns the URL path; we keep our own view in the hash
   let view = { tab: "overview", task: null, review: null, filter: store.get("filter", { q: "", state: "", kind: "" }) };
-  let data = { tasks: [], workers: null, repos: {}, questions: [], me: null, error: null, loadedAt: 0 };
+  let data = { tasks: [], workers: null, repos: {}, questions: [], meta: normalizeMeta(null), metaLoaded: false, me: null, error: null, loadedAt: 0 };
   let detail = null, stream = null, timer = null, active = false;
   let rv = null;   // review document for view.review
   let alertCtx = null;   // {payload, explanations, error} for the page an ntfy push opens (#alert?a=...)
@@ -298,6 +328,9 @@ export function mount(root, opts = {}) {
       const [tasks, workers] = await Promise.all([api("/api/v1/tasks?limit=200"), api("/api/v1/workers")]);
       data.tasks = tasks.tasks; data.workers = workers; data.error = null; data.loadedAt = Date.now() / 1000;
       data.questions = (await api("/api/v1/questions").catch(() => ({ questions: [] }))).questions || [];
+      if (!data.metaLoaded) {
+        api("/api/v1/meta").then(m => { data.meta = normalizeMeta(m); data.metaLoaded = true; render(); }).catch(() => {});
+      }
       if (!Object.keys(data.repos).length) api("/api/v1/repos").then(r => { data.repos = r.repos; if (view.tab === "submit") render(); }).catch(() => {});
     } catch (e) { data.error = e; }
     // don't wipe a form you're typing in (submit, settings); the next refresh catches up
@@ -335,7 +368,7 @@ export function mount(root, opts = {}) {
     try {
       const d = await api(`/api/v1/tasks/${id}`);
       detail = d;
-      if (!quiet && !TERMINAL.includes(d.task.state)) openStream(id);
+      if (!quiet && !data.meta.terminal.includes(d.task.state)) openStream(id);
     } catch (e) { detail = { error: e, id }; }
     if (view.task === id) renderDetail();
   }
@@ -425,7 +458,7 @@ export function mount(root, opts = {}) {
     const goal = taskGoal(t);
     return `<div class="mc-task ${child ? "child" : ""}" data-task="${esc(t.id)}">
       <div class="tt"><div class="t1">${stateChip(t.state)}<span class="nm">${esc(taskLabel(t))}</span><span class="mc-pr">${esc(t.kind)}</span>${t.priority !== "user" ? `<span class="mc-pr">${esc(t.priority)}</span>` : ""}${t.owner ? `<span class="mc-pr">@${esc(t.owner)}</span>` : ""}<span class="faint">#${t.id}</span></div>
-      ${goal ? `<div class="gl">${esc(goal)}</div>` : ""}${t.note && TERMINAL.includes(t.state) && t.state !== "done" ? `<div class="gl">${esc(t.note)}</div>` : ""}</div>
+      ${goal ? `<div class="gl">${esc(goal)}</div>` : ""}${t.note && data.meta.terminal.includes(t.state) && t.state !== "done" ? `<div class="gl">${esc(t.note)}</div>` : ""}</div>
       <span class="rt" title="${esc(clock(t.updated))}">${rel(t.updated)}</span></div>`;
   }
   function list(tasks, empty) {
@@ -437,32 +470,32 @@ export function mount(root, opts = {}) {
     if (!g.configured) return `<div class="mc-panel"><h2>llm-gate</h2><div class="mc-empty">Not configured for this daemon.</div></div>`;
     if (!g.healthy) return `<div class="mc-panel"><h2>llm-gate</h2><div class="mc-err">Unreachable: ${esc(g.error || "health check failed")}</div></div>`;
     const b = Object.entries(g.status?.backends || {});
+    const prios = data.meta.priorities;
     return `<div class="mc-panel"><h2>llm-gate <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">every LLM call, by priority class</span></h2><div class="mc-body">${b.map(([name, s]) => {
       const q = s.queued_by_class || {}, cnt = c => Object.values(q[c] || {}).reduce((a, n) => a + (+n || 0), 0);
-      const byUser = ["interactive", "user", "background"].flatMap(c => Object.entries(q[c] || {}).filter(([, n]) => +n > 0).map(([u, n]) => `${esc(u)}:${n} (${c})`));
+      const byUser = prios.flatMap(c => Object.entries(q[c] || {}).filter(([, n]) => +n > 0).map(([u, n]) => `${esc(u)}:${n} (${c})`));
       return `<div style="margin-bottom:.5rem"><div style="display:flex;gap:.4rem;align-items:center;margin-bottom:.25rem"><span class="mc-dot ${s.active_count ? "a" : "ok"}"></span><b>${esc(name)}</b>
         <span class="faint">${s.active_count}/${s.max_concurrency} busy${s.background_held ? " · background held" : ""}${s.interactive_cooldown_remaining_s > 0 ? ` · chat cooldown ${Math.round(s.interactive_cooldown_remaining_s)} s` : ""}</span></div>
-        <div class="mc-meter"><div><b>${cnt("interactive")}</b><span>interactive waiting</span></div><div><b>${cnt("user")}</b><span>user waiting</span></div><div><b>${cnt("background")}</b><span>background waiting</span></div><div><b>${s.totals?.completed ?? 0}</b><span>done since start</span></div></div>
+        <div class="mc-meter">${prios.map(c => `<div><b>${cnt(c)}</b><span>${esc(c)} waiting</span></div>`).join("")}<div><b>${s.totals?.completed ?? 0}</b><span>done since start</span></div></div>
         ${byUser.length ? `<div class="mc-hint" style="margin-top:.25rem">queued by user: ${byUser.join(", ")}</div>` : ""}
         ${(s.active || []).length ? `<div class="mc-hint" style="margin-top:.3rem">now: ${(s.active || []).map(a => esc(`${a.user || a.caller || "?"} (${a.priority || a.class || "?"})`)).join(", ")}</div>` : ""}</div>`;
     }).join("")}</div></div>`;
   }
-  const PRIO_RANK = { interactive: 0, user: 1, background: 2 };
   function overview() {
     if (data.error && !data.loadedAt) return connectHelp();
-    const ts = data.tasks;
-    const running = ts.filter(t => ACTIVE.includes(t.state) && !(t.kind === "code-pr-sub" && t.parent_id != null));
+    const ts = data.tasks, m = data.meta;
+    const running = ts.filter(t => m.active.includes(t.state) && !(t.kind === "code-pr-sub" && t.parent_id != null));
     const waiting = ts.filter(t => WAITING.includes(t.state) && !(t.kind === "code-pr-sub" && t.parent_id != null))
-      .sort((a, b) => (PRIO_RANK[a.priority] ?? 1) - (PRIO_RANK[b.priority] ?? 1) || (a.started - b.started) || (a.id - b.id));
+      .sort((a, b) => (m.prioRank[a.priority] ?? 1) - (m.prioRank[b.priority] ?? 1) || (a.started - b.started) || (a.id - b.id));
     const paused = ts.filter(t => t.state === "paused");
-    const qSummary = ["interactive", "user", "background"].map(c => {
+    const qSummary = m.priorities.map(c => {
       const grp = waiting.filter(t => t.priority === c);
       if (!grp.length) return "";
       const perU = {}; grp.forEach(t => { perU[t.owner || "?"] = (perU[t.owner || "?"] || 0) + 1; });
       return `${c}: ${Object.entries(perU).map(([u, n]) => `${esc(u)} (${n})`).join(", ")}`;
     }).filter(Boolean).join(" · ");
     const day = Date.now() / 1000 - 86400;
-    const recent = ts.filter(t => TERMINAL.includes(t.state) && t.updated > day && t.parent_id == null).slice(0, 8);
+    const recent = ts.filter(t => m.terminal.includes(t.state) && t.updated > day && t.parent_id == null).slice(0, 8);
     const d = data.workers?.daemon;
     const backoff = d && d.backoff_until > Date.now() / 1000;
     return `${backoff ? `<div class="mc-panel"><div class="mc-err">Strata looks down: agent-loopd is backing off until ${esc(clock(d.backoff_until))} (${d.backoff_failures} failures).</div></div>` : ""}
@@ -499,9 +532,9 @@ export function mount(root, opts = {}) {
       <div class="mc-hint" style="padding:.4rem .65rem">Escalated runs and runs that failed this week. Open one to read the order, diff, checks and review, then Approve &amp; PR, Steer, Re-plan, Retry or Dismiss.</div></div>`;
   }
   function tasksView() {
-    const f = view.filter, q = f.q.trim().toLowerCase();
-    const kinds = [...new Set(data.tasks.map(t => t.kind))].sort();
-    let rows = data.tasks.filter(t => (!f.state || (f.state === "active" ? ACTIVE.includes(t.state) || WAITING.includes(t.state) : t.state === f.state))
+    const f = view.filter, q = f.q.trim().toLowerCase(), m = data.meta;
+    const kinds = [...new Set([...m.kinds, ...data.tasks.map(t => t.kind)])].sort();
+    let rows = data.tasks.filter(t => (!f.state || (f.state === "active" ? m.active.includes(t.state) || WAITING.includes(t.state) : t.state === f.state))
       && (!f.kind || t.kind === f.kind)
       && (!q || [taskLabel(t), taskGoal(t), t.note, t.kind, t.state, "#" + t.id].join(" ").toLowerCase().includes(q)));
     const ids = new Set(rows.map(t => t.id));
@@ -511,7 +544,7 @@ export function mount(root, opts = {}) {
     return `<div class="mc-panel"><div class="mc-bar">
         <input type="search" data-f="q" placeholder="Filter: repo, todo, goal, note, #id" value="${esc(f.q)}">
         <select data-f="state"><option value="">every state</option><option value="active" ${f.state === "active" ? "selected" : ""}>running or queued</option>
-          ${["paused", "escalated", "failed", "pr", "done", "cancelled"].map(s => `<option ${f.state === s ? "selected" : ""} value="${s}">${esc(STATE_WORD[s] || s)}</option>`).join("")}</select>
+          ${m.filterStates.map(s => `<option ${f.state === s ? "selected" : ""} value="${esc(s)}">${esc(STATE_WORD[s] || s)}</option>`).join("")}</select>
         <select data-f="kind"><option value="">every kind</option>${kinds.map(k => `<option ${f.kind === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
         <span class="faint">${rows.length} of ${data.tasks.length}</span></div>
       ${tree || `<div class="mc-empty">Nothing matches.</div>`}</div>`;
@@ -519,13 +552,14 @@ export function mount(root, opts = {}) {
   function detailView() {
     if (!detail) return `<div class="mc-empty">Loading task #${view.task}…</div>`;
     if (detail.error) return `<div class="mc-panel"><div class="mc-err">Task #${view.task}: ${esc(detail.error.message)}</div></div>`;
-    const t = detail.task, inp = t.input || {}, order = inp.order, tel = detail.telemetry;
-    const { stages, tokensIn: evIn, tokensOut: evOut } = stageInfo(t, detail.events);
+    const t = detail.task, inp = t.input || {}, order = inp.order, tel = detail.telemetry, m = data.meta;
+    const { stages, tokensIn: evIn, tokensOut: evOut } = stageInfo(t, detail.events, m);
     const tokensIn = tel?.tokens?.prompt || evIn, tokensOut = tel?.tokens?.completion || evOut;
     const cacheRate = tel?.telemetry?.cache_hit_rate;
     const stageTel = Object.entries(tel?.stages || {});
-    const acts = allowedActions(t);
-    const total = (TERMINAL.includes(t.state) ? t.updated : Date.now() / 1000) - (t.started || t.updated);
+    const acts = allowedActions(t, m);
+    const isTerminal = m.terminal.includes(t.state);
+    const total = (isTerminal ? t.updated : Date.now() / 1000) - (t.started || t.updated);
     const prUrl = (detail.results || []).map(r => r.data?.pr_url).find(u => /^https:\/\//.test(u || "")) || (t.state === "pr" && /^https:\/\//.test(t.note || "") ? t.note : null);
     return `<div class="mc-back"><button data-tab="${view.tab === "inbox" ? "inbox" : "tasks"}">← back</button></div>
       <div class="mc-panel"><h2>${stateChip(t.state)} <span class="c" style="text-transform:none;letter-spacing:0;font-size:.9rem">${esc(taskLabel(t))}</span><span class="faint">#${t.id}</span></h2>
@@ -536,12 +570,12 @@ export function mount(root, opts = {}) {
         <div class="mc-steps">${stages.map(s => `<div class="mc-step ${s.state}">${esc(s.stage === "pr" ? "PR / done" : s.stage)}<span class="d">${s.secs != null ? dur(s.secs) : ""}</span></div>`).join("")}</div>
         <div class="mc-acts" style="margin:.4rem 0">
           ${acts.map(a => `<button data-action="${esc(a)}" data-id="${esc(t.id)}" class="${a === "cancel" ? "danger" : ""}">${a[0].toUpperCase() + a.slice(1)}</button>`).join("")}
-          ${!TERMINAL.includes(t.state) ? `<label class="faint" style="display:inline-flex;align-items:center;gap:.3rem">priority <select data-prio="${esc(t.id)}">${["interactive", "user", "background"].map(p => `<option ${t.priority === p ? "selected" : ""}>${p}</option>`).join("")}</select></label>` : ""}
+          ${!isTerminal && m.actions.includes("priority") ? `<label class="faint" style="display:inline-flex;align-items:center;gap:.3rem">priority <select data-prio="${esc(t.id)}">${m.priorities.map(p => `<option ${t.priority === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></label>` : ""}
           ${["escalated", "failed"].includes(t.state) && String(t.kind).startsWith("code-pr") ? `<button class="primary" data-review="${t.id}">Review &amp; decide…</button>` : ""}
         </div>
         <div class="mc-kv">
           <span class="k">Kind</span><span>${esc(t.kind)} · priority ${esc(t.priority)} · owner ${esc(t.owner)}</span>
-          <span class="k">Started</span><span>${esc(clock(t.started))} (${rel(t.started)})${total > 0 ? ` · ${TERMINAL.includes(t.state) ? "took" : "running"} ${dur(total)}` : ""}</span>
+          <span class="k">Started</span><span>${esc(clock(t.started))} (${rel(t.started)})${total > 0 ? ` · ${isTerminal ? "took" : "running"} ${dur(total)}` : ""}</span>
           <span class="k">Updated</span><span>${esc(clock(t.updated))} (${rel(t.updated)})</span>
           <span class="k">Rounds</span><span>${t.rounds ?? 0}${t.attempts ? ` · attempts ${t.attempts}` : ""}${tokensIn ? ` · tokens ${tokensIn.toLocaleString()} in / ${tokensOut.toLocaleString()} out` : ""}${cacheRate ? ` · cache ${Math.round(cacheRate * 100)}%` : ""}</span>
           ${t.worker_id ? `<span class="k">Worker</span><span>${esc(t.worker_id)}</span>` : ""}
@@ -551,7 +585,7 @@ export function mount(root, opts = {}) {
         </div>
         ${stageTel.length ? `<div class="mc-sec">Stage telemetry</div><table class="mc-files"><thead><tr><th>stage</th><th>time</th><th>calls</th><th>tokens (in / out)</th><th>cache hit</th><th>tools</th></tr></thead><tbody>${stageTel.map(([st, v]) => `<tr><td><code>${esc(st)}</code></td><td>${dur(v.seconds)}</td><td>${v.calls}</td><td>${(v.prompt_tokens || 0).toLocaleString()} / ${(v.completion_tokens || 0).toLocaleString()}</td><td>${v.prompt_tokens ? `${Math.round((v.cache_hit_rate || 0) * 100)}% (${(v.cache_read_tokens || 0).toLocaleString()})` : "—"}</td><td>${v.tool_calls || "—"}</td></tr>`).join("")}</tbody></table>` : ""}
         ${detail.children.length ? `<div class="mc-sec">Children (${detail.children.length})</div><div class="mc-panel">${detail.children.map(c => taskRow(c)).join("")}</div>` : ""}
-        <div class="mc-sec">Events ${TERMINAL.includes(t.state) ? "" : `<span class="mc-dot a" title="live"></span>`}</div>
+        <div class="mc-sec">Events ${isTerminal ? "" : `<span class="mc-dot a" title="live"></span>`}</div>
         ${detail.events.length ? `<div class="mc-ev">${detail.events.map(e => `<span class="t" title="${esc(clock(e.t))}">${esc(clock(e.t))}</span><span>${stateChip(e.to_state)}</span><span class="n">${esc(e.note || "")}${e.actor ? ` <span class="faint">(${esc(e.actor)})</span>` : ""}</span>`).join("")}</div>` : `<div class="faint">No events yet.</div>`}
         ${order ? `<div class="mc-sec">Order</div>
           ${(order.files || []).length ? `<div class="mc-kv">${order.files.map(f => `<span class="k"><code>${esc(f.change)}</code></span><span><code>${esc(f.path)}</code> <span class="muted">${esc(f.why || "")}</span></span>`).join("")}</div>` : ""}
@@ -660,10 +694,10 @@ export function mount(root, opts = {}) {
   }
 
   function submitView() {
-    const repos = Object.keys(data.repos);
-    const kind = view.submitKind || "code-pr";
+    const repos = Object.keys(data.repos), m = data.meta;
+    const kind = view.submitKind || m.kinds[0] || "code-pr";
     return `<div class="mc-panel"><h2>Submit a task</h2><div class="mc-body"><form class="mc-form" data-form="submit">
-      <label>Kind</label><select name="kind">${KINDS.map(k => `<option ${k === kind ? "selected" : ""}>${k}</option>`).join("")}</select>
+      <label>Kind</label><select name="kind">${m.kinds.map(k => `<option ${k === kind ? "selected" : ""}>${esc(k)}</option>`).join("")}</select>
       ${kind === "code-pr" ? `
         <label>Repo</label><select name="repo" required>${repos.length ? repos.map(r => `<option>${esc(r)}</option>`).join("") : `<option value="">loading…</option>`}</select>
         <label>Todo id</label><input name="todo_id" required placeholder="r0029, at0001 …" pattern="[A-Za-z]{1,4}\\d{2,6}">
@@ -672,7 +706,7 @@ export function mount(root, opts = {}) {
         <label>Note</label><input name="note" placeholder="what this run is for">`
       : kind === "brief" ? `<span></span><span class="mc-hint">Runs the morning brief now (rss_brief.py on latitude).</span>`
       : `<label class="full">Input (JSON)</label><textarea class="full" name="input">{\n  "goal": ""\n}</textarea>`}
-      <label>Priority</label><select name="priority"><option>user</option><option>background</option><option>interactive</option></select>
+      <label>Priority</label><select name="priority">${m.priorities.map(p => `<option ${p === "user" ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>
       <span></span><span class="mc-acts"><button class="primary" type="submit">Submit</button></span>
     </form></div></div>`;
   }

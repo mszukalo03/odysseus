@@ -8,12 +8,18 @@ key out of the browser and avoids mixed content (Odysseus is https behind Tailsc
 on the tailnet).
 
 Env (Odysseus .env):
-  AGENT_LOOP_URL       agent-loopd base URL, e.g. http://100.96.143.85:8095
-  AGENT_LOOP_API_KEY   an agent-loopd user key (`agent-loop keygen <user>` on the daemon host)
+  AGENT_LOOP_URL             agent-loopd base URL, e.g. http://100.96.143.85:8095
+  AGENT_LOOP_API_KEY         fallback agent-loopd key for admins without a per-user key (`agent-loop keygen <user>`)
+  AGENT_LOOP_USER_KEYS       optional JSON object mapping Odysseus username -> agent-loopd API key
+  AGENT_LOOP_USER_KEYS_FILE  optional path to a JSON file with the same username -> API key mapping
 
-Admin-only: every call acts as that one agent-loopd user. API tokens need the mission-control:use scope.
+Per-user identity: when the signed-in Odysseus user has a key in AGENT_LOOP_USER_KEYS[_FILE], every
+proxied call acts as that user's own agent-loopd identity (even for non-admin Odysseus users).
+Users without a per-user key must be Odysseus admins and fall back to AGENT_LOOP_API_KEY.
+API tokens always need the mission-control:use scope.
 """
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -53,16 +59,46 @@ async def close() -> None:
         await client.aclose()
 
 
-def _config():
+def _user_keys() -> dict[str, str]:
+    """Per-user Odysseus username -> agent-loopd API key mapping from file and/or env JSON."""
+    out: dict[str, str] = {}
+    keys_file = os.environ.get("AGENT_LOOP_USER_KEYS_FILE", "").strip()
+    if keys_file:
+        try:
+            raw = json.loads(Path(keys_file).expanduser().read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                out.update({str(k).strip(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()})
+        except (OSError, ValueError) as exc:
+            logger.warning("Mission Control failed to read AGENT_LOOP_USER_KEYS_FILE: %s", exc)
+    raw_env = os.environ.get("AGENT_LOOP_USER_KEYS", "").strip()
+    if raw_env:
+        try:
+            raw = json.loads(raw_env)
+            if isinstance(raw, dict):
+                out.update({str(k).strip(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()})
+        except ValueError as exc:
+            logger.warning("Mission Control failed to parse AGENT_LOOP_USER_KEYS: %s", exc)
+    return out
+
+
+def _base_url() -> str:
     base = os.environ.get("AGENT_LOOP_URL", "").rstrip("/")
-    key = os.environ.get("AGENT_LOOP_API_KEY", "")
-    if not base or not key:
-        raise HTTPException(503, "Mission Control isn't configured: set AGENT_LOOP_URL and AGENT_LOOP_API_KEY in Odysseus's .env")
-    return base, key
+    if not base:
+        raise HTTPException(503, "Mission Control isn't configured: set AGENT_LOOP_URL in Odysseus's .env")
+    return base
 
 
-def _guard(request: Request, mutating: bool = False) -> None:
-    require_admin(request)
+def _guard(request: Request, mutating: bool = False) -> str | None:
+    """Authorize the request and return the resolved per-user key (or None to use the admin fallback).
+
+    A user with their own entry in AGENT_LOOP_USER_KEYS[_FILE] acts as that agent-loopd identity
+    without needing Odysseus admin. Everyone else must be an Odysseus admin (never escalating a
+    non-admin to AGENT_LOOP_API_KEY). API tokens always need mission-control:use.
+    """
+    user = getattr(request.state, "current_user", None)
+    user_key = _user_keys().get(user) if isinstance(user, str) and user else None
+    if not user_key:
+        require_admin(request)
     if getattr(request.state, "api_token", False):
         raw = getattr(request.state, "api_token_scopes", []) or []
         scopes = {s.strip() for s in (raw.split(",") if isinstance(raw, str) else raw) if s and s.strip()}
@@ -70,6 +106,15 @@ def _guard(request: Request, mutating: bool = False) -> None:
             raise HTTPException(403, "API token missing required scope: mission-control:use")
     if mutating:
         reject_cross_site(request)
+    return user_key
+
+
+def _config(user_key: str | None = None) -> tuple[str, str]:
+    base = _base_url()
+    key = user_key or os.environ.get("AGENT_LOOP_API_KEY", "")
+    if not key:
+        raise HTTPException(503, "Mission Control isn't configured: set AGENT_LOOP_API_KEY or AGENT_LOOP_USER_KEYS in Odysseus's .env")
+    return base, key
 
 
 def setup() -> APIRouter:
@@ -89,10 +134,10 @@ def setup() -> APIRouter:
 
     @router.api_route("/api/v1/{path:path}", methods=["GET", "POST"])
     async def proxy(path: str, request: Request):
-        _guard(request, mutating=request.method != "GET")
+        user_key = _guard(request, mutating=request.method != "GET")
         if ".." in path.split("/"):
             raise HTTPException(400, "invalid path")
-        base, key = _config()
+        base, key = _config(user_key)
         url = f"{base}/api/v1/{path}"
         headers = {k: v for k, v in request.headers.items() if k.lower() in FORWARD_HEADERS}
         headers["Authorization"] = f"Bearer {key}"

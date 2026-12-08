@@ -18,7 +18,7 @@ def upstream_handler(seen):
         if req.url.path.endswith("/stream"):
             return httpx.Response(200, content=b'event: state\ndata: {"state":"done"}\n\n',
                                   headers={"content-type": "text/event-stream"})
-        if req.headers.get("authorization") != "Bearer k-123":
+        if req.headers.get("authorization") not in ("Bearer k-123", "Bearer k-alice", "Bearer k-bob"):
             return httpx.Response(401, json={"detail": "invalid or missing API key"})
         return httpx.Response(200, json={"path": req.url.path, "query": str(req.url.query, "ascii") if isinstance(req.url.query, bytes) else str(req.url.query),
                                          "body": req.content.decode() or None})
@@ -39,7 +39,7 @@ def client(monkeypatch):
     monkeypatch.setattr(backend, "_client", None)          # one shared client per test
     monkeypatch.setenv("AGENT_LOOP_URL", "http://loopd:8095/")
     monkeypatch.setenv("AGENT_LOOP_API_KEY", "k-123")
-    state = {"admin": True, "token": False, "scopes": []}
+    state = {"admin": True, "token": False, "scopes": [], "user": "michael"}
     monkeypatch.setattr(backend, "require_admin", lambda request: None if state["admin"] else (_ for _ in ()).throw(
         backend.HTTPException(403, "Admin only")))
     app = FastAPI()
@@ -48,6 +48,7 @@ def client(monkeypatch):
     async def fake_auth(request: Request, call_next):
         request.state.api_token = state["token"]
         request.state.api_token_scopes = state["scopes"]
+        request.state.current_user = state["user"]
         return await call_next(request)
 
     app.include_router(backend.setup())
@@ -167,3 +168,40 @@ def test_unconfigured_is_a_clear_503(client, monkeypatch):
     monkeypatch.delenv("AGENT_LOOP_API_KEY")
     r = c.get("/api/mission-control/api/v1/tasks")
     assert r.status_code == 503 and "AGENT_LOOP_API_KEY" in r.json()["detail"]
+
+
+def test_per_user_key_from_env_and_file(client, monkeypatch, tmp_path):
+    c, seen, state = client
+    keys_file = tmp_path / "user-keys.json"
+    keys_file.write_text('{"alice": "k-alice", "bob": "k-old"}', encoding="utf-8")
+    monkeypatch.setenv("AGENT_LOOP_USER_KEYS_FILE", str(keys_file))
+    monkeypatch.setenv("AGENT_LOOP_USER_KEYS", '{"bob": "k-bob"}')
+
+    # Non-admin user with a per-user key can access API and UI with their own key (not the admin key)
+    state.update(admin=False, user="alice", token=False, scopes=[])
+    r = c.get("/api/mission-control/api/v1/tasks")
+    assert r.status_code == 200
+    assert seen[-1].headers["authorization"] == "Bearer k-alice"
+    assert c.get("/api/mission-control/ui/mc.js").status_code == 200
+
+    # Env JSON overrides file JSON for bob
+    state["user"] = "bob"
+    r = c.get("/api/mission-control/api/v1/tasks")
+    assert r.status_code == 200
+    assert seen[-1].headers["authorization"] == "Bearer k-bob"
+
+    # API token scope is still enforced for per-user keys
+    state.update(token=True, scopes=["chat"])
+    assert c.get("/api/mission-control/api/v1/tasks").status_code == 403
+    state["scopes"] = ["mission-control:use"]
+    assert c.get("/api/mission-control/api/v1/tasks").status_code == 200
+
+    # Non-admin without a per-user key is still refused
+    state.update(admin=False, user="charlie", token=False, scopes=[])
+    assert c.get("/api/mission-control/api/v1/tasks").status_code == 403
+
+    # Admin without a per-user key falls back to AGENT_LOOP_API_KEY
+    state.update(admin=True, user="michael")
+    r = c.get("/api/mission-control/api/v1/tasks")
+    assert r.status_code == 200
+    assert seen[-1].headers["authorization"] == "Bearer k-123"
