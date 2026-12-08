@@ -6,6 +6,7 @@ import asyncio
 import time
 import shutil
 import socket
+from pathlib import Path
 
 # On Windows, asyncio.create_subprocess_exec/shell require the ProactorEventLoop.
 # When started via `python -m uvicorn` from a terminal, uvicorn sets this
