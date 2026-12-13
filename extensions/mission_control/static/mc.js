@@ -346,6 +346,25 @@ export function parseSSE(buf) {
   return [out, rest];
 }
 
+/** Active interactive chat slot holds reported by llm-gate (one entry per held backend). */
+export function interactiveHolds(gate) {
+  const backends = gate?.status?.backends || {};
+  return Object.entries(backends)
+    .filter(([, s]) => s && s.interactive_hold && s.interactive_hold.active)
+    .map(([backend, s]) => ({ backend, ...s.interactive_hold }));
+}
+/** Format remaining hold seconds as "14m 59s" or "45s". */
+export function formatHoldRemaining(secs) {
+  const s = Math.max(0, Math.round(Number(secs) || 0));
+  const m = Math.floor(s / 60), r = s % 60;
+  return m > 0 ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
+}
+/** Human label for an interactive chat slot hold row. */
+export function chatHoldLabel(hold) {
+  const caller = String(hold?.caller || "").trim();
+  return caller === "odysseus" ? "Odysseus chat" : `${caller || "interactive"} chat`;
+}
+
 export function mount(root, opts = {}) {
   const store = {
     get(k, d) { try { const v = localStorage.getItem("mc." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -532,10 +551,12 @@ export function mount(root, opts = {}) {
   function topbar() {
     const nb = boardNeeds(data.board).length, n = needsYou().length + nb;
     const w = data.workers, gate = w?.gate;
+    const holds = interactiveHolds(gate);
     const conn = data.error ? `<span class="mc-dot bad"></span>${esc(data.error.status === 401 ? "API key needed" : "can't reach agent-loopd")}`
       : !data.loadedAt ? `<span class="mc-dot"></span>connecting…`
       : `<span class="mc-dot ${w.daemon.backoff_until > Date.now() / 1000 ? "warn" : "ok"}"></span>agent-loopd · ${w.daemon.active_workers.length}/${w.daemon.max_workers || "?"} busy`
-        + (gate?.configured ? ` · <span class="mc-dot ${gate.healthy ? "ok" : "bad"}"></span>gate` : "");
+        + (gate?.configured ? ` · <span class="mc-dot ${gate.healthy ? "ok" : "bad"}"></span>gate` : "")
+        + (holds.length ? ` · <span class="mc-dot a"></span>chat hold ${esc(formatHoldRemaining(holds[0].remaining_s))}` : "");
     const tab = (id, label, extra = "") => `<button data-tab="${id}" class="${view.tab === id && view.task == null ? "on" : ""}">${label}${extra}</button>`;
     return `<div class="mc-top"><h1>Mission Control</h1>
       <div class="mc-tabs">${tab("overview", "Overview")}${tab("inbox", "Needs you", n ? `<span class="n">${n}</span>` : "")}${tab("tasks", "Tasks")}${tab("automations", "Automations", nb ? `<span class="n">${nb}</span>` : "")}${tab("podcasts", "Podcasts")}${tab("submit", "Submit")}${proxied ? "" : tab("settings", "Settings")}</div>
@@ -552,6 +573,19 @@ export function mount(root, opts = {}) {
   function list(tasks, empty) {
     return tasks.length ? tasks.map(t => taskRow(t)).join("") : `<div class="mc-empty">${empty}</div>`;
   }
+  function holdRow(h) {
+    const rem = formatHoldRemaining(h.remaining_s);
+    const statusWord = h.generating ? "chatting" : "slot held";
+    const prompts = h.prompts ? `${h.prompts} prompt${h.prompts === 1 ? "" : "s"}` : "";
+    const slots = h.slots || 1;
+    const detail = h.generating
+      ? `Generating reply · holding ${slots} slot (${rem} left, resets on each prompt)`
+      : `Holding ${slots} slot to keep chat cache warm · ${rem} left (resets on each prompt)`;
+    return `<div class="mc-task" style="cursor:default">
+      <div class="tt"><div class="t1"><span class="mc-st a">${statusWord}</span><span class="nm">${esc(chatHoldLabel(h))}</span><span class="mc-pr">${esc(h.backend)}</span>${h.user ? `<span class="mc-pr">@${esc(h.user)}</span>` : ""}${prompts ? `<span class="faint">${esc(prompts)}</span>` : ""}</div>
+      <div class="gl">${esc(detail)}</div></div>
+      <button data-release-hold="${esc(h.backend)}" title="Release the held chat slot early so queued tasks can use it">Release slot</button></div>`;
+  }
   function gatePanel() {
     const g = data.workers?.gate;
     if (!g) return "";
@@ -561,8 +595,9 @@ export function mount(root, opts = {}) {
     return `<div class="mc-panel"><h2>llm-gate <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">every LLM call, by priority class</span></h2><div class="mc-body">${b.map(([name, s]) => {
       const q = s.queued_by_class || {}, cnt = c => Object.values(q[c] || {}).reduce((a, n) => a + (+n || 0), 0);
       const byUser = ["interactive", "user", "background"].flatMap(c => Object.entries(q[c] || {}).filter(([, n]) => +n > 0).map(([u, n]) => `${esc(u)}:${n} (${c})`));
-      return `<div style="margin-bottom:.5rem"><div style="display:flex;gap:.4rem;align-items:center;margin-bottom:.25rem"><span class="mc-dot ${s.active_count ? "a" : "ok"}"></span><b>${esc(name)}</b>
-        <span class="faint">${s.active_count}/${s.max_concurrency} busy${s.background_held ? " · background held" : ""}${s.interactive_cooldown_remaining_s > 0 ? ` · chat cooldown ${Math.round(s.interactive_cooldown_remaining_s)} s` : ""}</span></div>
+      const hold = s.interactive_hold && s.interactive_hold.active ? s.interactive_hold : null;
+      return `<div style="margin-bottom:.5rem"><div style="display:flex;gap:.4rem;align-items:center;margin-bottom:.25rem;flex-wrap:wrap"><span class="mc-dot ${s.active_count || hold ? "a" : "ok"}"></span><b>${esc(name)}</b>
+        <span class="faint">${s.active_count}/${s.max_concurrency} busy${hold ? ` · ${hold.slots || 1} slot held (${esc(hold.caller || "chat")}, ${esc(formatHoldRemaining(hold.remaining_s))})` : ""}${s.background_held ? " · background held" : ""}${!hold && s.interactive_cooldown_remaining_s > 0 ? ` · chat cooldown ${Math.round(s.interactive_cooldown_remaining_s)} s` : ""}</span>${hold ? `<button style="margin-left:auto" data-release-hold="${esc(name)}">Release</button>` : ""}</div>
         <div class="mc-meter"><div><b>${cnt("interactive")}</b><span>interactive waiting</span></div><div><b>${cnt("user")}</b><span>user waiting</span></div><div><b>${cnt("background")}</b><span>background waiting</span></div><div><b>${s.totals?.completed ?? 0}</b><span>done since start</span></div></div>
         ${byUser.length ? `<div class="mc-hint" style="margin-top:.25rem">queued by user: ${byUser.join(", ")}</div>` : ""}
         ${(s.active || []).length ? `<div class="mc-hint" style="margin-top:.3rem">now: ${(s.active || []).map(a => esc(`${a.user || a.caller || "?"} (${a.priority || a.class || "?"})`)).join(", ")}</div>` : ""}</div>`;
@@ -595,10 +630,14 @@ export function mount(root, opts = {}) {
     const day = Date.now() / 1000 - 86400;
     const recent = ts.filter(t => TERMINAL.includes(t.state) && t.updated > day && t.parent_id == null).slice(0, 8);
     const d = data.workers?.daemon;
+    const holds = interactiveHolds(data.workers?.gate);
+    const runningBody = (holds.length || running.length)
+      ? holds.map(h => holdRow(h)).join("") + running.map(t => taskRow(t)).join("")
+      : `<div class="mc-empty">Nothing running.</div>`;
     const backoff = d && d.backoff_until > Date.now() / 1000;
     return `${backoff ? `<div class="mc-panel"><div class="mc-err">Strata looks down: agent-loopd is backing off until ${esc(clock(d.backoff_until))} (${d.backoff_failures} failures).</div></div>` : ""}
       <div class="mc-grid">
-        <div class="mc-panel"><h2>Running <span class="c">${running.length}</span></h2>${list(running, "Nothing running.")}</div>
+        <div class="mc-panel"><h2>Running <span class="c">${running.length + holds.length}</span></h2>${runningBody}</div>
         <div class="mc-panel"><h2>Queued <span class="c">${waiting.length}</span></h2>${qSummary ? `<div class="mc-hint" style="padding:.35rem .65rem 0">${qSummary}</div>` : ""}${list(waiting, "Queue is empty.")}</div>
         ${paused.length ? `<div class="mc-panel"><h2>Paused <span class="c">${paused.length}</span></h2>${list(paused, "")}</div>` : ""}
         <div class="mc-panel"><h2>Needs you <span class="c">${needsYou().length}</span></h2>${list(needsYou().slice(0, 6), "Nothing waiting on you.")}</div>
@@ -1099,7 +1138,7 @@ export function mount(root, opts = {}) {
 
   // ---------------------------------------------------------------- events
   el.addEventListener("click", async e => {
-    const t = e.target.closest("[data-tab],[data-task],[data-review],[data-act],[data-action],[data-dismiss],[data-restore],[data-delete],[data-bulk],[data-dview],[data-pod-modal],[data-pod-open],[data-pod-play],[data-pod-seek],[data-pod-speed],[data-pod-speed-step],[data-pod-skip],[data-pod-close-player]");
+    const t = e.target.closest("[data-tab],[data-task],[data-review],[data-act],[data-action],[data-dismiss],[data-restore],[data-delete],[data-bulk],[data-dview],[data-release-hold],[data-pod-modal],[data-pod-open],[data-pod-play],[data-pod-seek],[data-pod-speed],[data-pod-speed-step],[data-pod-skip],[data-pod-close-player]");
     if (!t || !el.contains(t)) return;
     const d = t.dataset;
     if (d.podModal === "open") { view.podModal = true; podUploads = []; podSelectedSources = new Set(); render(); loadPodcastSources(); return; }
@@ -1137,6 +1176,12 @@ export function mount(root, opts = {}) {
     else if (d.review) { e.preventDefault(); go("inbox", null, +d.review); }
     else if (d.task) { e.preventDefault(); go(view.tab === "inbox" ? "inbox" : "tasks", +d.task); }
     else if (d.act === "refresh") { await refresh(); if (view.task != null) loadDetail(view.task, true); toast("refreshed"); }
+    else if (d.releaseHold) {
+      t.disabled = true;
+      try { await api(`/api/v1/gate/${encodeURIComponent(d.releaseHold)}/release-hold`, { method: "POST" }); toast(`released ${d.releaseHold} chat slot`); }
+      catch (err) { toast(`release failed: ${err.message}`); }
+      await refresh();
+    }
     else if (d.action) {
       if (d.action === "cancel" && !confirm(`Cancel task #${d.id}? It stops and can't be resumed.`)) return;
       t.disabled = true;
