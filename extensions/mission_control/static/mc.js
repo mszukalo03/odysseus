@@ -346,12 +346,46 @@ export function parseSSE(buf) {
   return [out, rest];
 }
 
-/** Active interactive chat slot holds reported by llm-gate (one entry per held backend). */
+/** Active external slot holds and unmanaged active calls reported by llm-gate (one entry per session). */
 export function interactiveHolds(gate) {
   const backends = gate?.status?.backends || {};
-  return Object.entries(backends)
-    .filter(([, s]) => s && s.interactive_hold && s.interactive_hold.active)
-    .map(([backend, s]) => ({ backend, ...s.interactive_hold }));
+  const out = [];
+  for (const [backend, s] of Object.entries(backends)) {
+    if (!s) continue;
+    const seenSessions = new Set();
+    if (Array.isArray(s.slot_holds)) {
+      for (const h of s.slot_holds) {
+        if (!h || !h.active) continue;
+        if (h.session_key) seenSessions.add(h.session_key);
+        out.push({ backend, ...h });
+      }
+    } else if (s.interactive_hold && s.interactive_hold.active) {
+      if (s.interactive_hold.session_key) seenSessions.add(s.interactive_hold.session_key);
+      out.push({ backend, ...s.interactive_hold });
+    }
+    if (Array.isArray(s.active)) {
+      for (const a of s.active) {
+        if (!a || a.task_id) continue;
+        if (a.session_key && seenSessions.has(a.session_key)) continue;
+        if (a.session_key) seenSessions.add(a.session_key);
+        out.push({
+          backend,
+          active: true,
+          unheld: true,
+          slots: 1,
+          session_key: a.session_key || null,
+          caller: a.caller || "external",
+          user: a.user || "",
+          role: a.role || "",
+          priority: a.priority || "user",
+          prompts: 0,
+          remaining_s: 0,
+          generating: true,
+        });
+      }
+    }
+  }
+  return out;
 }
 /** Format remaining hold seconds as "14m 59s" or "45s". */
 export function formatHoldRemaining(secs) {
@@ -359,10 +393,18 @@ export function formatHoldRemaining(secs) {
   const m = Math.floor(s / 60), r = s % 60;
   return m > 0 ? `${m}m ${String(r).padStart(2, "0")}s` : `${r}s`;
 }
-/** Human label for an interactive chat slot hold row. */
+/** Human label for an external Strata session / slot hold row. */
 export function chatHoldLabel(hold) {
   const caller = String(hold?.caller || "").trim();
-  return caller === "odysseus" ? "Odysseus chat" : `${caller || "interactive"} chat`;
+  const role = String(hold?.role || "").trim();
+  if (caller === "odysseus") return "Odysseus chat";
+  if (caller === "opencode") return role ? `OpenCode (${role})` : "OpenCode";
+  if (caller === "agent-loop") return role ? `External (${role})` : "External session";
+  if (caller === "deep-dive") return "Deep dive";
+  if (caller === "rss-brief") return "RSS brief";
+  if (caller === "manual-notes") return "Manual notes";
+  if (role && hold?.priority && hold.priority !== "interactive") return `${caller || "external"} (${role})`;
+  return `${caller || "interactive"} chat`;
 }
 
 export function mount(root, opts = {}) {
@@ -556,7 +598,7 @@ export function mount(root, opts = {}) {
       : !data.loadedAt ? `<span class="mc-dot"></span>connecting…`
       : `<span class="mc-dot ${w.daemon.backoff_until > Date.now() / 1000 ? "warn" : "ok"}"></span>agent-loopd · ${w.daemon.active_workers.length}/${w.daemon.max_workers || "?"} busy`
         + (gate?.configured ? ` · <span class="mc-dot ${gate.healthy ? "ok" : "bad"}"></span>gate` : "")
-        + (holds.length ? ` · <span class="mc-dot a"></span>chat hold ${esc(formatHoldRemaining(holds[0].remaining_s))}` : "");
+        + (holds.length ? ` · <span class="mc-dot a"></span>${holds.length === 1 ? `slot held ${esc(formatHoldRemaining(holds[0].remaining_s))}` : `${holds.length} slots held`}` : "");
     const tab = (id, label, extra = "") => `<button data-tab="${id}" class="${view.tab === id && view.task == null ? "on" : ""}">${label}${extra}</button>`;
     return `<div class="mc-top"><h1>Mission Control</h1>
       <div class="mc-tabs">${tab("overview", "Overview")}${tab("inbox", "Needs you", n ? `<span class="n">${n}</span>` : "")}${tab("tasks", "Tasks")}${tab("automations", "Automations", nb ? `<span class="n">${nb}</span>` : "")}${tab("podcasts", "Podcasts")}${tab("submit", "Submit")}${proxied ? "" : tab("settings", "Settings")}</div>
@@ -575,16 +617,21 @@ export function mount(root, opts = {}) {
   }
   function holdRow(h) {
     const rem = formatHoldRemaining(h.remaining_s);
-    const statusWord = h.generating ? "chatting" : "slot held";
+    const statusWord = h.generating ? (h.caller === "odysseus" ? "chatting" : "generating") : "slot held";
     const prompts = h.prompts ? `${h.prompts} prompt${h.prompts === 1 ? "" : "s"}` : "";
     const slots = h.slots || 1;
-    const detail = h.generating
-      ? `Generating reply · holding ${slots} slot (${rem} left, resets on each prompt)`
-      : `Holding ${slots} slot to keep chat cache warm · ${rem} left (resets on each prompt)`;
+    const detail = h.unheld
+      ? `Active on ${h.backend}${h.role ? ` · ${h.role}` : ""}`
+      : h.generating
+        ? `Generating reply · holding ${slots} slot (${rem} left, resets on each prompt)`
+        : `Holding ${slots} slot to preserve context · ${rem} left (resets on each prompt)`;
+    const relBtn = h.unheld
+      ? ""
+      : `<button data-release-hold="${esc(h.backend)}"${h.session_key ? ` data-release-session="${esc(h.session_key)}"` : ""} title="Release this held slot early so queued tasks can use it">Release slot</button>`;
     return `<div class="mc-task" style="cursor:default">
       <div class="tt"><div class="t1"><span class="mc-st a">${statusWord}</span><span class="nm">${esc(chatHoldLabel(h))}</span><span class="mc-pr">${esc(h.backend)}</span>${h.user ? `<span class="mc-pr">@${esc(h.user)}</span>` : ""}${prompts ? `<span class="faint">${esc(prompts)}</span>` : ""}</div>
       <div class="gl">${esc(detail)}</div></div>
-      <button data-release-hold="${esc(h.backend)}" title="Release the held chat slot early so queued tasks can use it">Release slot</button></div>`;
+      ${relBtn}</div>`;
   }
   function gatePanel() {
     const g = data.workers?.gate;
@@ -595,12 +642,18 @@ export function mount(root, opts = {}) {
     return `<div class="mc-panel"><h2>llm-gate <span class="faint" style="text-transform:none;letter-spacing:0;font-weight:400">every LLM call, by priority class</span></h2><div class="mc-body">${b.map(([name, s]) => {
       const q = s.queued_by_class || {}, cnt = c => Object.values(q[c] || {}).reduce((a, n) => a + (+n || 0), 0);
       const byUser = ["interactive", "user", "background"].flatMap(c => Object.entries(q[c] || {}).filter(([, n]) => +n > 0).map(([u, n]) => `${esc(u)}:${n} (${c})`));
-      const hold = s.interactive_hold && s.interactive_hold.active ? s.interactive_hold : null;
-      return `<div style="margin-bottom:.5rem"><div style="display:flex;gap:.4rem;align-items:center;margin-bottom:.25rem;flex-wrap:wrap"><span class="mc-dot ${s.active_count || hold ? "a" : "ok"}"></span><b>${esc(name)}</b>
-        <span class="faint">${s.active_count}/${s.max_concurrency} busy${hold ? ` · ${hold.slots || 1} slot held (${esc(hold.caller || "chat")}, ${esc(formatHoldRemaining(hold.remaining_s))})` : ""}${s.background_held ? " · background held" : ""}${!hold && s.interactive_cooldown_remaining_s > 0 ? ` · chat cooldown ${Math.round(s.interactive_cooldown_remaining_s)} s` : ""}</span>${hold ? `<button style="margin-left:auto" data-release-hold="${esc(name)}">Release</button>` : ""}</div>
+      const holds = Array.isArray(s.slot_holds)
+        ? s.slot_holds.filter(h => h && h.active)
+        : (s.interactive_hold && s.interactive_hold.active ? [s.interactive_hold] : []);
+      const heldSlots = s.held_slots ?? holds.length;
+      const holdSummary = holds.length
+        ? ` · ${heldSlots} slot${heldSlots === 1 ? "" : "s"} held (${holds.map(h => esc(`${chatHoldLabel(h)} ${formatHoldRemaining(h.remaining_s)}`)).join(", ")})`
+        : "";
+      return `<div style="margin-bottom:.5rem"><div style="display:flex;gap:.4rem;align-items:center;margin-bottom:.25rem;flex-wrap:wrap"><span class="mc-dot ${s.active_count || holds.length ? "a" : "ok"}"></span><b>${esc(name)}</b>
+        <span class="faint">${s.active_count}/${s.max_concurrency} busy${holdSummary}${s.background_held ? " · background held" : ""}${!holds.length && s.interactive_cooldown_remaining_s > 0 ? ` · chat cooldown ${Math.round(s.interactive_cooldown_remaining_s)} s` : ""}</span>${holds.length ? `<button style="margin-left:auto" data-release-hold="${esc(name)}">${holds.length > 1 ? "Release all" : "Release"}</button>` : ""}</div>
         <div class="mc-meter"><div><b>${cnt("interactive")}</b><span>interactive waiting</span></div><div><b>${cnt("user")}</b><span>user waiting</span></div><div><b>${cnt("background")}</b><span>background waiting</span></div><div><b>${s.totals?.completed ?? 0}</b><span>done since start</span></div></div>
         ${byUser.length ? `<div class="mc-hint" style="margin-top:.25rem">queued by user: ${byUser.join(", ")}</div>` : ""}
-        ${(s.active || []).length ? `<div class="mc-hint" style="margin-top:.3rem">now: ${(s.active || []).map(a => esc(`${a.user || a.caller || "?"} (${a.priority || a.class || "?"})`)).join(", ")}</div>` : ""}</div>`;
+        ${(s.active || []).length ? `<div class="mc-hint" style="margin-top:.3rem">now: ${(s.active || []).map(a => esc(`${a.user || a.caller || "?"}${a.task_id ? ` #${a.task_id}` : a.role ? `/${a.role}` : ""} (${a.priority || a.class || "?"})`)).join(", ")}</div>` : ""}</div>`;
     }).join("")}</div></div>`;
   }
   function boardPanel() {
@@ -1178,7 +1231,8 @@ export function mount(root, opts = {}) {
     else if (d.act === "refresh") { await refresh(); if (view.task != null) loadDetail(view.task, true); toast("refreshed"); }
     else if (d.releaseHold) {
       t.disabled = true;
-      try { await api(`/api/v1/gate/${encodeURIComponent(d.releaseHold)}/release-hold`, { method: "POST" }); toast(`released ${d.releaseHold} chat slot`); }
+      const qs = d.releaseSession ? `?session=${encodeURIComponent(d.releaseSession)}` : "";
+      try { await api(`/api/v1/gate/${encodeURIComponent(d.releaseHold)}/release-hold${qs}`, { method: "POST" }); toast(`released ${d.releaseHold} slot`); }
       catch (err) { toast(`release failed: ${err.message}`); }
       await refresh();
     }
